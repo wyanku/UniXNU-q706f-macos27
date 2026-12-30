@@ -1023,6 +1023,12 @@ public:
     record_hash(ramoops_src)
 
     usbdbg_dir = src_dir / 'usbdebug'
+    rpmh_src = usbdbg_dir / 'J716fQcomRpmh.c'
+    rpmh_o = fp_dir / 'J716fQcomRpmh.o'
+    cc(rpmh_src, rpmh_o, extra=('-I', str(usbdbg_dir)))
+    objs.append(rpmh_o)
+    record_hash(rpmh_src)
+
     usbdbg_src = usbdbg_dir / 'Q706fUsbDebugCdc.cpp'
     usbdbg_o = fp_dir / 'Q706fUsbDebugCdc.o'
     cxx(usbdbg_src, usbdbg_o, extra=('-I', str(usbdbg_dir), '-Wno-unused-function'))
