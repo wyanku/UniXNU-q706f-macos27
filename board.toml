@@ -44,6 +44,7 @@ include = [
   "GopFramebuffer",
   "AppleKeyStoreState",
   "SoftwareAES",
+  "Adreno740",
   "AdrenoPM4",
   "AdrenoFirmware",
   "ArmSmmu4K",
