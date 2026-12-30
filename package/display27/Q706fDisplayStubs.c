@@ -56,6 +56,24 @@ void native_gpu_trace_record(uint32_t a, uint32_t b, uint64_t c, uint64_t d) {
 volatile int32_t native_thermal_stats[16];
 volatile uint32_t native_touch_seq = 0;
 
+// Strong fallbacks for optional pipa boot-log export & DPU UBWC companion hooks
+// referenced via weak_import by NativeAdrenoPublish.cpp & NativeAdrenoUserClient.cpp
+int boot_log_export_put(uint32_t generation, uint32_t total, uint32_t offset,
+                        const uint8_t *data, uint32_t bytes) {
+    (void)generation; (void)total; (void)offset; (void)data; (void)bytes;
+    return -1;
+}
+void pipa_dpu_note_ubwc_companion(uint64_t anchor_pa, void *comp_desc, uint32_t pixel_offset,
+                                  uint32_t pixel_pitch, uint32_t flag_pitch, uint32_t total_bytes) {
+    (void)anchor_pa; (void)comp_desc; (void)pixel_offset;
+    (void)pixel_pitch; (void)flag_pitch; (void)total_bytes;
+}
+void pipa_dpu_clear_ubwc_companion(uint64_t anchor_pa) { (void)anchor_pa; }
+void pipa_dpu_clear_ubwc_companion_reason(uint64_t anchor_pa, uint32_t reason) {
+    (void)anchor_pa; (void)reason;
+}
+void pipa_dpu_clear_ubwc_companion_by_desc(const void *comp_desc) { (void)comp_desc; }
+
 _Bool native_dpu_ubwc_ready(void) { return 0; }
 void native_dpu_set_scanout_slot(unsigned slot, uint64_t pa) { (void)slot; (void)pa; }
 _Bool native_dpu_retain_ubwc_companion(uint64_t pa, void **out, uint32_t *total_bytes,
