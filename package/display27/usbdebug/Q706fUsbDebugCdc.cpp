@@ -30,7 +30,6 @@ struct q706f_usb_msgbuf {
     char *msg_bufc;
 };
 extern struct q706f_usb_msgbuf *msgbufp;
-extern const char *PE_boot_args(void);
 extern unsigned int vm_page_free_count;
 extern unsigned int vm_page_wire_count;
 extern unsigned int vm_page_active_count;
@@ -63,6 +62,8 @@ extern volatile uint64_t native_legacy_early_retires;
 extern volatile uint64_t native_legacy_swap_timeouts;
 
 volatile uint32_t j716f_usb_stage = 0;
+volatile uint32_t j716f_usb_configured = 0;
+volatile uint32_t j716f_usb_events = 0;
 }
 
 namespace {
@@ -505,8 +506,8 @@ static void usbRebootModeOp(bool doWrite, uint8_t ponReason, uint32_t imemReason
                     ponRc = -2;
                 } else {
                     const uint8_t next = static_cast<uint8_t>(
-                        (ponBefore & ~J716F_PON_REASON_MASK) |
-                        ((ponReason << J716F_PON_REASON_SHIFT) & J716F_PON_REASON_MASK));
+                        (static_cast<uint32_t>(ponBefore) & ~J716F_PON_REASON_MASK) |
+                        ((static_cast<uint32_t>(ponReason) << J716F_PON_REASON_SHIFT) & J716F_PON_REASON_MASK));
                     const uint64_t chPhys = J716F_SPMI_CHNLS_BASE + J716F_SPMI_CHNL_APID_STRIDE * static_cast<uint64_t>(ponApid);
                     IOMemoryMap *chMap = nullptr;
                     volatile uint32_t *ch = reinterpret_cast<volatile uint32_t *>(mapRangeUncached(chPhys, 0x1000u, chMap));
