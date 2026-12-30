@@ -435,9 +435,13 @@ def patch_r41_entry_arm64e(device_dir: Path) -> None:
             "void j716f_rtc_on_store_ready(void) {}\n"
             "void native_exit_trace(int pid, const char *name, int status);\n"
             "void native_exit_trace(int pid, const char *name, int status) {\n"
-            "  (void)pid;\n"
-            "  (void)name;\n"
-            "  (void)status;\n"
+            "  static volatile uint32_t s_exit_log = 0;\n"
+            "  if (name && (status & 0x7f) != 0) {\n"
+            "    if (name[0] == 'W' || name[0] == 'l' || name[0] == 'D' || name[0] == 'F' || name[0] == 'S') {\n"
+            "      uint32_t n = __atomic_fetch_add(&s_exit_log, 1u, __ATOMIC_RELAXED);\n"
+            "      if (n < 32u) IOLog(\"[q706f-exit %u/32] pid=%d(%s) sig=%d status=0x%x\\n\", n + 1u, pid, name, status & 0x7f, (unsigned)status);\n"
+            "    }\n"
+            "  }\n"
             "}",
             "ml_static_mfree_prepare + j716f_rtc_on_store_ready",
         ),

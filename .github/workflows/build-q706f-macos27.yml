@@ -91,6 +91,8 @@ jobs:
           cp -f q706f-overlay/dts/q706f.dts device/dts/q706f.dts
           rm -rf device/package/display27
           cp -R q706f-overlay/package/display27 device/package/display27
+          cp -f q706f-overlay/package/swpac/* device/package/swpac/
+          cp -f q706f-overlay/scripts/rewrite-arm64e-pac.py device/scripts/rewrite-arm64e-pac.py
           cp -f q706f-overlay/scripts/build-q706f-adreno650.py device/scripts/build-q706f-adreno650.py
           cp -f q706f-overlay/scripts/build-q706f-display-27.py device/scripts/build-q706f-display-27.py
           cp -f q706f-overlay/scripts/patch-xhci-single-ir.py device/scripts/patch-xhci-single-ir.py
