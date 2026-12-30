@@ -706,6 +706,7 @@ static void handleCommand(TerminalSession &s, const char *raw) {
         s.reply.writeStr("[usb] SCREEN: streaming started\r\n");
     } else if (strEq(raw, "screen.stop")) {
         s.screen.streaming = false;
+        usbQueueGsc1Stop(s.screen, s.reply);
         s.reply.writeStr("[usb] SCREEN: streaming stopped\r\n");
     } else if (strStarts(raw, "screen.configure ")) {
         const char *p = raw + 17;

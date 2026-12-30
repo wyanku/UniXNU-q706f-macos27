@@ -1025,7 +1025,7 @@ public:
     usbdbg_dir = src_dir / 'usbdebug'
     usbdbg_src = usbdbg_dir / 'Q706fUsbDebugCdc.cpp'
     usbdbg_o = fp_dir / 'Q706fUsbDebugCdc.o'
-    cxx(usbdbg_src, usbdbg_o, extra=('-I', str(usbdbg_dir)))
+    cxx(usbdbg_src, usbdbg_o, extra=('-I', str(usbdbg_dir), '-Wno-unused-function'))
     objs.append(usbdbg_o)
     record_hash(usbdbg_src)
     print('PASS: TB-Q706F Ramoops + bare-metal USB CDC-ACM live debug terminal staged')
