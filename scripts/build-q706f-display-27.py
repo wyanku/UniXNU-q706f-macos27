@@ -1014,8 +1014,14 @@ public:
     print('PASS: 26C5035r Adreno 650 (GpuProbe + 272-slot AGXAccelerator + GMU/SQE/ZAP firmware) staged')
 
     # =========================================================================
-    # 7. Strong (non-weak) fallback stubs + cross-archive & N_WEAK_DEF guard
+    # 7. Unattended Ramoops logger + Strong (non-weak) fallback stubs + audit
     # =========================================================================
+    ramoops_src = src_dir / 'Q706fBootRamoops.c'
+    ramoops_o = fp_dir / 'Q706fBootRamoops.o'
+    cc(ramoops_src, ramoops_o, extra=('-mgeneral-regs-only',))
+    objs.append(ramoops_o)
+    record_hash(ramoops_src)
+
     stubs_src = src_dir / 'Q706fDisplayStubs.c'
     stubs_o = fp_dir / 'Q706fDisplayStubs.o'
     cc(stubs_src, stubs_o)

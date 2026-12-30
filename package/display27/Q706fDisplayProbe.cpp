@@ -125,6 +125,7 @@ volatile uint32_t native_legacy_frame_count;
 volatile uint64_t native_legacy_copy_n, native_legacy_copy_last, native_legacy_copy_max, native_legacy_copy_sum;
 volatile uint64_t native_legacy_copy_bytes_last, native_legacy_copy_bytes_sum;
 
+extern void q706f_ramoops_start(void);
 extern void q706f_software_aes_probe(void);
 extern void native_keystore_probe(void);
 extern void q706f_ethernet_probe(void);
@@ -219,6 +220,10 @@ __attribute__((noinline)) void native_legacy_transfer_observed(IOReturn status, 
     native_legacy_transfer_status = status;
     native_legacy_transfer_request = (uintptr_t)request;
     native_legacy_transfer_bytes = bytes;
+    if (native_legacy_transfer_calls <= 20) {
+        IOLog("[q706f-fb] transfer #%u st=0x%x bytes=%llu\n",
+              (unsigned)native_legacy_transfer_calls, (unsigned)status, (unsigned long long)bytes);
+    }
 }
 
 bool native_legacy_gpu_offer(void *display, IOMemoryDescriptor *memory, uint64_t stride,
@@ -229,6 +234,10 @@ bool native_legacy_gpu_offer(void *display, IOMemoryDescriptor *memory, uint64_t
 void native_legacy_gpu_fallback_observed(int status) {
     native_legacy_gpu_last_status = (uint32_t)status;
     native_legacy_gpu_fallbacks = native_legacy_gpu_fallbacks + 1;
+    if (native_legacy_gpu_fallbacks <= 10) {
+        IOLog("[q706f-fb] gpu_fallback #%u st=0x%x\n",
+              (unsigned)native_legacy_gpu_fallbacks, (unsigned)status);
+    }
 }
 
 __attribute__((noinline)) void native_legacy_retirement_observed(IOService *display) {
@@ -375,6 +384,9 @@ void native_legacy_display_probe(void) {
 }
 
 void native_legacy_display_late_probe(void) {
+    // 0. Start Q706F Ramoops logger (0x9E400000, 896 KiB) & optional warm-reboot-to-Fastboot timer.
+    q706f_ramoops_start();
+
     // 1. Register software IOAESAccelerator so AppleImage4 /defaults finishes matching cleanly.
     q706f_software_aes_probe();
 
