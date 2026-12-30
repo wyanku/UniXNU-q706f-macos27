@@ -166,10 +166,11 @@ jobs:
           print("[OK] Patched NativeMetal for Adreno 650 + SDK compat shim")
           PY
 
-          # 6. Hook Tier-1 SW-PAC rewrite + Adreno 650 --chip 0x06050002 precompile into build-native-metal-plugin.py
+          # 6. Hook Tier-1 SW-PAC rewrite + Adreno 650 --chip 0x06050002 precompile + Adreno740 ABI header symlink
           python3 q706f-overlay/scripts/patch_nativemetal_builder.py \
             --builder unixnu/scripts/build-native-metal-plugin.py \
-            --rewriter "${{ github.workspace }}/device/scripts/rewrite-arm64e-pac.py"
+            --rewriter "${{ github.workspace }}/device/scripts/rewrite-arm64e-pac.py" \
+            --adreno-abi-dir "${{ github.workspace }}/unixnu/drivers/Adreno740"
 
           # 7. Apply Q706F dual-boot GPT & arm64e kernel patches
           python3 q706f-overlay/patches/apply_q706f_macos_part_patch.py --device device

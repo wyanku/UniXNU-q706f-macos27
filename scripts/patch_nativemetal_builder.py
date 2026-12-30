@@ -17,6 +17,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--builder', type=Path, required=True, help='Path to unixnu/scripts/build-native-metal-plugin.py')
     ap.add_argument('--rewriter', type=Path, required=True, help='Path to device/scripts/rewrite-arm64e-pac.py')
+    ap.add_argument('--adreno-abi-dir', type=Path, required=True, help='Path to unixnu/drivers/Adreno740 (for NativeAdrenoABI.h)')
     args = ap.parse_args()
 
     p = args.builder
@@ -45,6 +46,20 @@ def main() -> int:
     if old_seed_call not in s:
         raise SystemExit('Expected ensure_desktop_seed_air_cache_tar call not found in build-native-metal-plugin.py')
     s = s.replace(old_seed_call, new_seed_call, 1)
+
+    abi_dir_str = str(args.adreno_abi_dir.resolve())
+    old_ensure = "    if not dry_run:\n        ensure_mesa_compiler_archives(mesa_arm64e, mesa_src, target=target)"
+    new_ensure = (
+        f"    _abi_link = ROOT / 'drivers/Adreno740'\n"
+        f"    if not _abi_link.exists():\n"
+        f"        _abi_link.parent.mkdir(parents=True, exist_ok=True)\n"
+        f"        _abi_link.symlink_to({abi_dir_str!r})\n"
+        f"    if not dry_run:\n"
+        f"        ensure_mesa_compiler_archives(mesa_arm64e, mesa_src, target=target)"
+    )
+    if old_ensure not in s:
+        raise SystemExit('Expected ensure_mesa_compiler_archives hook anchor not found in build-native-metal-plugin.py')
+    s = s.replace(old_ensure, new_ensure, 1)
 
     rewriter_str = str(args.rewriter.resolve())
     old_audit = "    hygiene = audit_post_link_macho(exe, tools['otool'], tools['nm'], allow_exceptions=debug)"
