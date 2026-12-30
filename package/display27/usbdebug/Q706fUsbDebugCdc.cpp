@@ -35,7 +35,8 @@ extern unsigned int vm_page_wire_count;
 extern unsigned int vm_page_active_count;
 
 /* Strongly defined by GpuProbe.cpp, Q706fDisplayProbe.cpp, NativeGOPPresenter.cpp, NativeLegacyDisplay.cpp */
-extern char native_gpu_rows[30][120];
+extern char native_gpu_rows[31][120];
+extern char q706f_gpu_tiling_row[120];
 extern volatile uint32_t native_gpu_step;
 extern volatile uint32_t native_legacy_stage;
 extern volatile uint64_t native_legacy_video_base;
@@ -652,11 +653,54 @@ static void dumpGpuToReply(TerminalSession &s) {
     char buf[192];
     snprintf(buf, sizeof(buf), "[usb] GPU: step=%u\r\n", static_cast<unsigned>(native_gpu_step));
     s.reply.writeStr(buf);
-    for (unsigned i = 0; i < 30u; ++i) {
+    for (unsigned i = 0; i < 31u; ++i) {
         if (!native_gpu_rows[i][0]) continue;
         snprintf(buf, sizeof(buf), "[usb] GPU[%02u]: %.119s\r\n", i, native_gpu_rows[i]);
         s.reply.writeStr(buf);
     }
+    if (q706f_gpu_tiling_row[0]) {
+        snprintf(buf, sizeof(buf), "[usb] GPU[TILE]: %.119s\r\n", q706f_gpu_tiling_row);
+        s.reply.writeStr(buf);
+    }
+}
+
+static void dumpFbStatsToReply(TerminalSession &s) {
+    char buf[512];
+    if (!s.screen.ensureFbMapped()) {
+        s.reply.writeStr("[usb] FBSTATS: unavailable (GOP mapping failed)\r\n");
+        return;
+    }
+    const uint32_t w = s.screen.fbWidth;
+    const uint32_t h = s.screen.fbHeight;
+    const uint32_t rp = s.screen.fbRowPixels;
+    volatile const uint32_t *fb = s.screen.fbVirt;
+    uint32_t samples = 0, nzAll = 0, nzRgb = 0, alphaFf = 0;
+    uint32_t firstX = 0, firstY = 0, firstPx = 0;
+    for (uint32_t y = 0; y < h; y += 16u) {
+        volatile const uint32_t *row = fb + static_cast<size_t>(y) * rp;
+        for (uint32_t x = 0; x < w; x += 16u) {
+            const uint32_t px = row[x];
+            ++samples;
+            if (px != 0u) {
+                ++nzAll;
+                if (!firstPx) { firstX = x; firstY = y; firstPx = px; }
+            }
+            if ((px & 0x00FFFFFFu) != 0u) ++nzRgb;
+            if ((px >> 24) == 0xFFu) ++alphaFf;
+        }
+    }
+    auto rdPx = [&](uint32_t x, uint32_t y) -> uint32_t {
+        if (x >= w) x = w - 1u;
+        if (y >= h) y = h - 1u;
+        return fb[static_cast<size_t>(y) * rp + x];
+    };
+    snprintf(buf, sizeof(buf),
+             "[usb] FBSTATS: %ux%u(rp=%u) samples=%u nz_all=%u nz_rgb=%u alpha_ff=%u first=(%u,%u)=0x%08x\r\n"
+             "[usb] FBPROBES: (0,0)=%08x (1280,20)=%08x (100,400)=%08x (1280,800)=%08x (2000,800)=%08x (1280,1200)=%08x (2550,1590)=%08x\r\n",
+             w, h, rp, samples, nzAll, nzRgb, alphaFf, firstX, firstY, firstPx,
+             rdPx(0u, 0u), rdPx(1280u, 20u), rdPx(100u, 400u), rdPx(1280u, 800u),
+             rdPx(2000u, 800u), rdPx(1280u, 1200u), rdPx(2550u, 1590u));
+    s.reply.writeStr(buf);
 }
 
 static void handleCommand(TerminalSession &s, const char *raw) {
@@ -685,6 +729,8 @@ static void handleCommand(TerminalSession &s, const char *raw) {
         dumpDisplayToReply(s);
     } else if (strEq(raw, "gpu")) {
         dumpGpuToReply(s);
+    } else if (strEq(raw, "fb.stats")) {
+        dumpFbStatsToReply(s);
     } else if (strEq(raw, "bootargs")) {
         const char *ba = PE_boot_args();
         s.reply.writeStr("[usb] BOOTARGS: ");

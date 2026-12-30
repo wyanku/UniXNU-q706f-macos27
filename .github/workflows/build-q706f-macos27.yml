@@ -158,6 +158,29 @@ jobs:
           typedef NS_ENUM(NSInteger, MTLTextureSparseTier) { MTLTextureSparseTierNone = 0 };
           #endif
           #endif
+          #include <sys/sysctl.h>
+          #include <stdlib.h>
+          #include <string.h>
+          __attribute__((constructor))
+          static void q706f_apply_bootarg_metal_overrides(void) {
+              char args[1024];
+              size_t sz = sizeof(args) - 1;
+              if (sysctlbyname("kern.bootargs", args, &sz, NULL, 0) != 0) return;
+              args[sz] = '\\0';
+              const auto has_arg = [&](const char *k) -> bool {
+                  const char *p = strstr(args, k);
+                  if (!p) return false;
+                  if (p != args && p[-1] != ' ') return false;
+                  const size_t n = strlen(k);
+                  return p[n] == '\\0' || p[n] == ' ';
+              };
+              const bool safe = has_arg("nm-a650-safe=1");
+              if (safe || has_arg("nm-a650-sysmem=1")) setenv("NATIVE_METAL_A650_GMEM", "0", 1);
+              if (safe || has_arg("nm-a650-noubwc=1")) setenv("NATIVE_METAL_A650_PRIVATE_UBWC", "0", 1);
+              if (safe || has_arg("nm-a650-nolrz=1"))  setenv("NATIVE_METAL_A650_LRZ", "0", 1);
+              if (safe || has_arg("nm-a650-nosds=1"))  setenv("NATIVE_METAL_A650_NO_PSO_SDS", "1", 1);
+              if (safe || has_arg("nm-a650-not2=1"))   setenv("NATIVE_METAL_TIER2_ARGBUF", "0", 1);
+          }
           '''
           needle = "@interface NMV2FunctionReflection : MTLFunctionReflection"
           if needle in s:

@@ -572,7 +572,9 @@ bool gpuContext() {
     native_gpu_step = 110;
     native_adreno_smmu_coherent_walk = 0;
     native_adreno_wc_enabled = 1;
-    native_adreno_written_imports_owned = 1;
+    unsigned writtenOwned = 1;
+    PE_parse_boot_argn("q706f-gpu-wo-own", &writtenOwned, sizeof writtenOwned);
+    native_adreno_written_imports_owned = writtenOwned ? 1 : 0;
     // The Metal frontend cleans the read-only imports (the apps' CPU-drawn IOSurfaces) whose seed changed before each commit, so the
     // kernel does not clean all of them at every submission (2026-10-25: about 7 MB and 1.2 ms a submission while apps opened);
     // pipa-gpu-ro-own=0 brings the kernel's cleaning back.
@@ -763,15 +765,18 @@ void ucheRow() {
 // pixels (BINW = width / 32, BINH = height / 16) and where the bin buffers live, VSC_BIN_SIZE the tiler's, RB_CCU_CACHE_CNTL the CCU
 // cache offsets and sizes, and RB_MRT_0_INFO/BASE the first colour target. Decoded, because GMEM passes put 4-row slices of the frame in
 // the wrong place (2026-10-24) and the bin size says which tiling the hardware was actually asked to render.
-__attribute__((unused)) void tilingRow() {
+extern "C" {
+char q706f_gpu_tiling_row[120];
+}
+
+void tilingRow() {
     const uint32_t rb = gpuRead(0x8800), gras = gpuRead(0x80A1), vsc = gpuRead(0x0C02);
-    char line[sizeof native_gpu_rows[0]];
+    char line[sizeof q706f_gpu_tiling_row];
     snprintf(line, sizeof line, "TILE bin %ux%u rb %08x gras %08x vsc %ux%u | mrt0 %08x %08x%08x vrs %08x",
              (gras & 0x3f) * 32, ((gras >> 8) & 0x7f) * 16, rb, gras, (vsc & 0xff) * 32, ((vsc >> 8) & 0x1ff) * 16,
              gpuRead(0x8822), gpuRead(0x8824), gpuRead(0x8823), gpuRead(0x88F4));
-    if (strncmp(line, native_gpu_rows[kRowTiling], sizeof line)) {
-        strlcpy(native_gpu_rows[kRowTiling], line, sizeof native_gpu_rows[0]);
-        changed();
+    if (strncmp(line, q706f_gpu_tiling_row, sizeof line)) {
+        strlcpy(q706f_gpu_tiling_row, line, sizeof q706f_gpu_tiling_row);
     }
 }
 
@@ -1732,6 +1737,7 @@ void dcvsTick(uint64_t &lastBusy, uint64_t &lastNs, uint32_t &lastSub, uint32_t 
             changed();
         }
         ucheRow();
+        tilingRow();
         submitRow();
         static bool oobDumped;
         if (!oobDumped && (gIrqSeen & (1u << 24))) {oobDumped = true; regDump("oob");}   // RBBM_INT_0 UCHE_OOB_ACCESS
