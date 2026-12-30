@@ -91,6 +91,7 @@ DUALBOOT_TEST_CPP = r"""
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 struct Entry {
@@ -154,7 +155,48 @@ int main() {
   auto r3 = selectRoot({{"userdata", 2340648ULL, 40351487ULL}});
   assert(r3.found && r3.first == 2340648ULL && r3.last == 40351487ULL);
 
-  std::printf("[PASS] Q706F dual-boot GPT selection verified: #20 macos (40482560..61933311) isolates #18 userdata\n");
+  // 4. Verify native_ufs_store_readv run coalescing logic
+  struct Run { uint64_t rel; uint32_t blocks; void *dst; };
+  uint8_t buf[16 * 4096];
+  std::vector<std::pair<uint64_t, uint32_t>> calls;
+  auto mock_read = [&](uint64_t rel, uint32_t blocks, void *dst) -> int {
+    (void)dst;
+    calls.push_back({rel, blocks});
+    return 1;
+  };
+  auto run_readv = [&](const Run *runs, uint32_t count) -> int {
+    if (!runs || !count) return 0;
+    constexpr uint32_t kMaxCoalesceBlocks = 64U;
+    uint32_t index = 0;
+    while (index < count) {
+      const uint64_t rel = runs[index].rel;
+      uint32_t blocks = runs[index].blocks;
+      uint8_t *dst = static_cast<uint8_t *>(runs[index].dst);
+      if (!dst || !blocks) return 0;
+      ++index;
+      while (index < count && runs[index].blocks && blocks <= kMaxCoalesceBlocks &&
+             runs[index].blocks <= kMaxCoalesceBlocks - blocks &&
+             runs[index].rel == rel + blocks &&
+             static_cast<uint8_t *>(runs[index].dst) ==
+                 dst + static_cast<uint64_t>(blocks) * 4096ULL) {
+        blocks += runs[index].blocks;
+        ++index;
+      }
+      if (!mock_read(rel, blocks, dst)) return 0;
+    }
+    return 1;
+  };
+  Run runs[3] = {
+    {100ULL, 2U, buf},
+    {102ULL, 3U, buf + 2 * 4096},
+    {200ULL, 1U, buf + 5 * 4096},
+  };
+  assert(run_readv(runs, 3) == 1);
+  assert(calls.size() == 2 && calls[0].first == 100ULL && calls[0].second == 5U);
+  assert(calls[1].first == 200ULL && calls[1].second == 1U);
+  assert(run_readv(nullptr, 1) == 0 && run_readv(runs, 0) == 0);
+
+  std::printf("[PASS] Q706F dual-boot GPT selection & readv coalescing verified\n");
   return 0;
 }
 """
@@ -224,11 +266,90 @@ def patch_storage_script(device_dir: Path) -> None:
     print(f"[OK] Patched {target}: accepts board.name in ('j716f', 'q706f')")
 
 
+def patch_r41_entry_arm64e(device_dir: Path) -> None:
+    """Resolve the 3 arm64e.kernel PAC link symbols missing in Stage-1 macOS 27.3 builds:
+    1. j716f_rtc_on_store_ready (weak_import in R41Entry.cpp, J716fRtc not linked in Stage-1)
+    2. native_exit_trace (weak_import in macos-droidvm-k27-parity.patch kern_exit.c)
+    3. native_ufs_store_readv (weak_import in RamBlock NativeRamBlock.cpp pipelined reads)
+    """
+    target = device_dir / "package" / "storage" / "r41" / "R41Entry.cpp"
+    if not target.is_file():
+        raise FileNotFoundError(f"Missing {target}")
+    text = target.read_text(encoding="utf-8")
+    if "TB-Q706F arm64e Stage-1 link hooks" in text:
+        print(f"[OK] {target} already patched with arm64e Stage-1 link symbols")
+        return
+
+    old_decl = "extern void j716f_rtc_on_store_ready(void) __attribute__((weak_import));"
+    new_decl = (
+        "// TB-Q706F arm64e Stage-1 link hooks (strong definitions avoid N_WEAK_DEF & PAC auth_ptr undefs)\n"
+        "void j716f_rtc_on_store_ready(void);\n"
+        "void j716f_rtc_on_store_ready(void) {}\n"
+        "void native_exit_trace(int pid, const char *name, int status);\n"
+        "void native_exit_trace(int pid, const char *name, int status) {\n"
+        "  (void)pid;\n"
+        "  (void)name;\n"
+        "  (void)status;\n"
+        "}"
+    )
+    if old_decl not in text:
+        raise RuntimeError(f"Expected j716f_rtc_on_store_ready weak_import not found in {target}")
+    text = text.replace(old_decl, new_decl, 1)
+
+    old_call = "    if (&j716f_rtc_on_store_ready) j716f_rtc_on_store_ready();"
+    new_call = "    j716f_rtc_on_store_ready();"
+    if old_call not in text:
+        raise RuntimeError(f"Expected j716f_rtc_on_store_ready call site not found in {target}")
+    text = text.replace(old_call, new_call, 1)
+
+    old_write = '__attribute__((weak)) int native_ufs_store_write(uint64_t block, uint32_t count, const void *src) {'
+    new_readv_and_write = (
+        "struct NativeUfsStoreRun {\n"
+        "  uint64_t rel;\n"
+        "  uint32_t blocks;\n"
+        "  void *dst;\n"
+        "};\n"
+        "\n"
+        "int native_ufs_store_readv(const NativeUfsStoreRun *runs, uint32_t count);\n"
+        "int native_ufs_store_readv(const NativeUfsStoreRun *runs, uint32_t count) {\n"
+        "  if (!runs || !count) return 0;\n"
+        "  constexpr uint32_t kMaxCoalesceBlocks = 64U;\n"
+        "  uint32_t index = 0;\n"
+        "  while (index < count) {\n"
+        "    const uint64_t rel = runs[index].rel;\n"
+        "    uint32_t blocks = runs[index].blocks;\n"
+        "    uint8_t *dst = static_cast<uint8_t *>(runs[index].dst);\n"
+        "    if (!dst || !blocks) return 0;\n"
+        "    ++index;\n"
+        "    while (index < count && runs[index].blocks && blocks <= kMaxCoalesceBlocks &&\n"
+        "           runs[index].blocks <= kMaxCoalesceBlocks - blocks &&\n"
+        "           runs[index].rel == rel + blocks &&\n"
+        "           static_cast<uint8_t *>(runs[index].dst) ==\n"
+        "               dst + static_cast<uint64_t>(blocks) * 4096ULL) {\n"
+        "      blocks += runs[index].blocks;\n"
+        "      ++index;\n"
+        "    }\n"
+        "    if (!native_ufs_store_read(rel, blocks, dst)) return 0;\n"
+        "  }\n"
+        "  return 1;\n"
+        "}\n"
+        "\n"
+        + old_write
+    )
+    if old_write not in text:
+        raise RuntimeError(f"Expected native_ufs_store_write anchor not found in {target}")
+    text = text.replace(old_write, new_readv_and_write, 1)
+
+    target.write_text(text, encoding="utf-8")
+    print(f"[OK] Patched {target}: added j716f_rtc_on_store_ready, native_exit_trace, native_ufs_store_readv")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--device", type=Path, required=True, help="Path to staged UniXNU-j716f/q706f device tree")
     args = ap.parse_args()
     patch_r41(args.device)
+    patch_r41_entry_arm64e(args.device)
     patch_storage_script(args.device)
     run_host_tests(args.device)
     return 0

@@ -142,18 +142,22 @@ jobs:
           ./unixnu build runtime kernel --init-data -D "${{ github.workspace }}/device" --os "$OS_FLAG" 2>&1 | tee "$RUNNER_TEMP/kernel.log"
           exit "${PIPESTATUS[0]}"
 
-      - name: Run Tier 1 static ARM64e PAC/LRCPC/PSTATE rewriter
+      - name: Run Tier 1 static ARM64e PAC/LRCPC/PSTATE rewriter & re-seal FIPS HMACs
         id: swpac_tier1
         if: inputs.enable_swpac_tier1 == true
         run: |
           set -euo pipefail
-          K="unixnu/out/q706f/macos-27.3-26C5035r/q706f_macos27/kernel/kernel.macho"
+          WORK_DIR="unixnu/out/q706f/macos-27.3-26C5035r/q706f_macos27"
+          K="$WORK_DIR/kernel/kernel.macho"
           test -f "$K"
           python3 device/scripts/rewrite-arm64e-pac.py \
             "$K" \
             --output "${K}.swpac" \
             --allow-arm64 --verify --stats --json | tee "$RUNNER_TEMP/swpac-tier1.json"
           mv "${K}.swpac" "$K"
+          python3 q706f-overlay/scripts/seal_fileset_fips_hmacs.py "$K" | tee "$RUNNER_TEMP/seal-fileset-fips.log"
+          UNIXNU_XNU_ARCH=arm64e UNIXNU_IOS_VERSION=27.0 \
+            python3 "$WORK_DIR/tree/scripts/seal-source-crypto-kernel.py" "$K" | tee "$RUNNER_TEMP/seal-source-crypto.log"
 
       - name: Build payload & pack 512 MiB 4K-sector FAT32 esp.img
         id: payload
