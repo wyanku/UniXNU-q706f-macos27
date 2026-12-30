@@ -325,15 +325,66 @@ def patch_storage_script(device_dir: Path) -> None:
     if not target.is_file():
         raise FileNotFoundError(f"Missing {target}")
     text = target.read_text(encoding="utf-8")
-    old = "    if board.get('board', {}).get('name') != 'j716f':"
-    new = "    if board.get('board', {}).get('name') not in ('j716f', 'q706f'):"
-    if new in text:
-        print(f"[OK] {target} already accepts board.name == 'q706f'")
-        return
-    if old not in text:
-        raise RuntimeError(f"Expected board.name check not found in {target}")
-    target.write_text(text.replace(old, new, 1), encoding="utf-8")
-    print(f"[OK] Patched {target}: accepts board.name in ('j716f', 'q706f')")
+    changed = False
+
+    old_name = "    if board.get('board', {}).get('name') != 'j716f':"
+    new_name = "    if board.get('board', {}).get('name') not in ('j716f', 'q706f'):"
+    if new_name not in text:
+        if old_name not in text:
+            raise RuntimeError(f"Expected board.name check not found in {target}")
+        text = text.replace(old_name, new_name, 1)
+        changed = True
+
+    # macOS 27.3 IOStorageFamily ABI alignment: on the iOS-triple kernel, TargetConditionals
+    # defaults TARGET_OS_OSX to 0, omitting 3 virtual methods before reportRemovability() and
+    # shifting every subsequent IOBlockStorageDevice vtable slot so IOBlockStorageDriver::handleStart
+    # gets kIOReturnUnsupported from reportRemovability. Force TARGET_OS_OSX=1 via -include.
+    osx_marker = "macos-target.h"
+    if osx_marker not in text:
+        old_cmd_end = (
+            "    for directory in include_dirs:\n"
+            "        extra += ['-I', str(directory)]\n"
+            "    command += extra\n"
+            "    return command"
+        )
+        new_cmd_end = (
+            "    for directory in include_dirs:\n"
+            "        extra += ['-I', str(directory)]\n"
+            "    osx_h = ROOT / 'build/j716f-storage-active/macos-target.h'\n"
+            "    if osx_h.is_file():\n"
+            "        extra += ['-Wno-deprecated-declarations', '-include', str(osx_h)]\n"
+            "    command += extra\n"
+            "    return command"
+        )
+        if old_cmd_end not in text:
+            raise RuntimeError(f"Expected command_for tail not found in {target}")
+        text = text.replace(old_cmd_end, new_cmd_end, 1)
+
+        old_mkdir = "    out.mkdir(parents=True, exist_ok=True)"
+        new_mkdir = (
+            "    out.mkdir(parents=True, exist_ok=True)\n"
+            "    osx_h = out / 'macos-target.h'\n"
+            "    if os.environ.get('UNIXNU_XNU_TARGET') == 'macosx' or 'macos' in str(board.get('board', {}).get('os_profile', '')):\n"
+            "        osx_h.write_text(\n"
+            "            '/* Generated: macOS IOStorageFamily ABI on iOS-triple kernel. */\\n'\n"
+            "            '#include <TargetConditionals.h>\\n'\n"
+            "            '#undef TARGET_OS_OSX\\n'\n"
+            "            '#define TARGET_OS_OSX 1\\n',\n"
+            "            encoding='utf-8',\n"
+            "        )\n"
+            "    elif osx_h.exists():\n"
+            "        osx_h.unlink()"
+        )
+        if old_mkdir not in text:
+            raise RuntimeError(f"Expected out.mkdir not found in {target}")
+        text = text.replace(old_mkdir, new_mkdir, 1)
+        changed = True
+
+    if changed:
+        target.write_text(text, encoding="utf-8")
+        print(f"[OK] Patched {target}: accepts q706f & injects TARGET_OS_OSX=1 for macOS IOStorageFamily ABI")
+    else:
+        print(f"[OK] {target} already patched for q706f + TARGET_OS_OSX=1")
 
 
 def patch_r41_entry_arm64e(device_dir: Path) -> None:
