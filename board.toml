@@ -115,7 +115,7 @@ RamBlock = "build-j716f-storage-active.py"
 volume = "Q706FESP"
 size_mib = 224
 loader = "firmware"
-timeout = 5
+timeout = 15
 boot_menu_theme = "oc-like"
 tools = true
 panic_screen = false
@@ -124,11 +124,12 @@ title = "TB-Q706F macOS 27.3 (26C5035r, SW-PAC)"
 # Start with conservative bring-up args (no unverified pipa-specific touch/backlight flags yet).
 kernel_args = [
   "-v",
+  "vc-text=1",
   "serial=3",
   "debug=0x14e",
   "kt_fixed_zones=120",
   "-no_slto_panic",
-  "use_contiguous_hint=1",
+  "use_contiguous_hint=0",
   "apfs-boot-shim=1",
   "acm_fastsim=1",
   "timebase-hz=24000000",
@@ -178,6 +179,7 @@ owned_memory_size = "0x120000000"
 owned_memory_excluded_ranges = 64
 owned_memory_outside_ranges = 64
 loader_inputs = true
+packed_data_ramdisk = true
 root_match_volume_uuid = "84581E99-85BE-4957-AC53-2947E887B3E4"
 cpu_regs = "0,0x100,0x200,0x300,0x400,0x500,0x600,0x700"
 psci_method = "smc"

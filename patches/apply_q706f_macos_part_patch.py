@@ -202,22 +202,92 @@ int main() {
 """
 
 
+OLD_LUN4_CHECK = """  if (!cmdReadCapacitySlot0(kKnownLun, report_.lun4) ||
+      report_.lun4.blocks <= kKnownLba) {
+    quarantine(static_cast<uint32_t>(Error::Lun4CapacityFailed));
+    failInit(Error::Lun4CapacityFailed, kHciBase + 0x58);
+    return report_;
+  }
+  if (!cmdRead10Chunk(0, kKnownLun, kKnownLba, 1, g_init_block)) {
+    quarantine(static_cast<uint32_t>(Error::Lun4ReadFailed));
+    failInit(Error::Lun4ReadFailed, kKnownLba);
+    return report_;
+  }
+  report_.lun4_crc32 = ieeeCrc32(g_init_block, kBlockBytes);
+  bool matched = true;
+  for (size_t i = 0; i < kBlockBytes; ++i) {
+    if (g_init_block[i] != lun4_reference[i]) {
+      matched = false;
+      break;
+    }
+  }
+  report_.lun4_matched = matched;
+  if (!matched) {
+    quarantine(static_cast<uint32_t>(Error::Lun4Mismatch));
+    failInit(Error::Lun4Mismatch, kKnownLba);
+    return report_;
+  }"""
+
+NEW_LUN4_CHECK = """  // TB-Q706F LUN 4 self-test: verify LUN 4 LBA 1 carries a valid GPT header ("EFI PART" + IEEE CRC32)
+  // rather than comparing against TB-J716F's device-specific LBA 155466 reference block.
+  (void)lun4_reference;
+  if (!cmdReadCapacitySlot0(kKnownLun, report_.lun4) ||
+      report_.lun4.blocks < 6) {
+    quarantine(static_cast<uint32_t>(Error::Lun4CapacityFailed));
+    failInit(Error::Lun4CapacityFailed, kHciBase + 0x58);
+    return report_;
+  }
+  if (!cmdRead10Chunk(0, kKnownLun, 1, 1, g_init_block)) {
+    quarantine(static_cast<uint32_t>(Error::Lun4ReadFailed));
+    failInit(Error::Lun4ReadFailed, 1);
+    return report_;
+  }
+  report_.lun4_crc32 = ieeeCrc32(g_init_block, kBlockBytes);
+  bool matched = false;
+  if (loadLe64(g_init_block) == 0x5452415020494645ULL) {
+    const uint32_t l4_hdr_size = loadLe32(g_init_block + 12);
+    const uint32_t l4_hdr_crc = loadLe32(g_init_block + 16);
+    if (l4_hdr_size >= 92 && l4_hdr_size <= kBlockBytes) {
+      uint8_t saved_l4_crc[4];
+      copyBytes(saved_l4_crc, g_init_block + 16, 4);
+      clearBytes(g_init_block + 16, 4);
+      const uint32_t calc_l4_crc = ieeeCrc32(g_init_block, l4_hdr_size);
+      copyBytes(g_init_block + 16, saved_l4_crc, 4);
+      matched = (calc_l4_crc == l4_hdr_crc && loadLe64(g_init_block + 24) == 1ULL);
+    }
+  }
+  report_.lun4_matched = matched;
+  if (!matched) {
+    quarantine(static_cast<uint32_t>(Error::Lun4Mismatch));
+    failInit(Error::Lun4Mismatch, 1);
+    return report_;
+  }"""
+
+
 def patch_r41(device_dir: Path) -> None:
     target = device_dir / "package" / "storage" / "r41" / "R41UfsTransport.cpp"
     if not target.is_file():
         raise FileNotFoundError(f"Missing {target}")
     text = target.read_text(encoding="utf-8")
-    if "TB-Q706F dual-boot safety" in text:
-        print(f"[OK] {target} already patched for TB-Q706F dual-boot 'macos' partition")
-        return
-    if OLD_LOCALS not in text:
-        raise RuntimeError(f"Expected local declarations not found in {target}")
-    if OLD_SCAN_LOOP not in text:
-        raise RuntimeError(f"Expected GPT scan loop not found in {target}")
-    text = text.replace(OLD_LOCALS, NEW_LOCALS, 1)
-    text = text.replace(OLD_SCAN_LOOP, NEW_SCAN_LOOP, 1)
-    target.write_text(text, encoding="utf-8")
-    print(f"[OK] Patched {target}: LUN 0 GPT scan now strictly prefers 'macos' over 'userdata'")
+    changed = False
+    if "TB-Q706F dual-boot safety" not in text:
+        if OLD_LOCALS not in text:
+            raise RuntimeError(f"Expected local declarations not found in {target}")
+        if OLD_SCAN_LOOP not in text:
+            raise RuntimeError(f"Expected GPT scan loop not found in {target}")
+        text = text.replace(OLD_LOCALS, NEW_LOCALS, 1)
+        text = text.replace(OLD_SCAN_LOOP, NEW_SCAN_LOOP, 1)
+        changed = True
+    if "TB-Q706F LUN 4 self-test" not in text:
+        if OLD_LUN4_CHECK not in text:
+            raise RuntimeError(f"Expected Lun4SelfTest block not found in {target}")
+        text = text.replace(OLD_LUN4_CHECK, NEW_LUN4_CHECK, 1)
+        changed = True
+    if changed:
+        target.write_text(text, encoding="utf-8")
+        print(f"[OK] Patched {target}: LUN 0 prefers 'macos' & LUN 4 self-test validates GPT header CRC32")
+    else:
+        print(f"[OK] {target} already patched for TB-Q706F dual-boot 'macos' + LUN 4 GPT self-test")
 
 
 def run_host_tests(device_dir: Path) -> None:
