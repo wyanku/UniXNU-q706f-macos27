@@ -123,6 +123,7 @@ RamBlock = "build-j716f-storage-active.py"
 GopFramebuffer = "build-q706f-display-27.py"
 AppleKeyStoreState = "build-q706f-display-27.py"
 SoftwareAES = "build-q706f-display-27.py"
+Adreno740 = "build-q706f-adreno650.py"
 
 [payload]
 volume = "Q706FESP"
