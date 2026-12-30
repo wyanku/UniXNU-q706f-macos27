@@ -53,6 +53,10 @@ void native_adreno_arm_display_watch(uint32_t a, uint32_t b, uint32_t c, _Bool d
 void native_adreno_disarm_display_watch(void) {}
 _Bool native_adreno_ring_done_lockfree(uint32_t a[2], uint32_t *b) { (void)a; (void)b; return 0; }
 void native_adreno_scanout_released(void) {}
+_Bool native_gpu_trace_enabled(void) { return 0; }
+void native_gpu_trace_record(uint32_t a, uint32_t b, uint64_t c, uint64_t d) {
+    (void)a; (void)b; (void)c; (void)d;
+}
 
 _Bool native_dpu_ubwc_ready(void) { return 0; }
 void native_dpu_set_scanout_slot(unsigned slot, uint64_t pa) { (void)slot; (void)pa; }
