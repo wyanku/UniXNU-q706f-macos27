@@ -126,6 +126,7 @@ volatile uint64_t native_legacy_copy_n, native_legacy_copy_last, native_legacy_c
 volatile uint64_t native_legacy_copy_bytes_last, native_legacy_copy_bytes_sum;
 
 extern void q706f_ramoops_start(void);
+extern void j716f_usb_debug_probe(void);
 extern void q706f_software_aes_probe(void);
 extern void native_keystore_probe(void);
 extern void q706f_ethernet_probe(void);
@@ -386,6 +387,10 @@ void native_legacy_display_probe(void) {
 void native_legacy_display_late_probe(void) {
     // 0. Start Q706F Ramoops logger (0x9E400000, 896 KiB) & optional warm-reboot-to-Fastboot timer.
     q706f_ramoops_start();
+
+    // 0b. Start bare-metal SM8250 DWC3 USB CDC-ACM live terminal + GSC1 PNG screenshot server
+    //     (opt-in via j716f-usb=1; automatically yields if pipa-usb!=0).
+    j716f_usb_debug_probe();
 
     // 1. Register software IOAESAccelerator so AppleImage4 /defaults finishes matching cleanly.
     q706f_software_aes_probe();

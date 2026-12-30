@@ -1014,13 +1014,21 @@ public:
     print('PASS: 26C5035r Adreno 650 (GpuProbe + 272-slot AGXAccelerator + GMU/SQE/ZAP firmware) staged')
 
     # =========================================================================
-    # 7. Unattended Ramoops logger + Strong (non-weak) fallback stubs + audit
+    # 7. Unattended Ramoops logger + USB CDC-ACM live terminal + Strong stubs
     # =========================================================================
     ramoops_src = src_dir / 'Q706fBootRamoops.c'
     ramoops_o = fp_dir / 'Q706fBootRamoops.o'
     cc(ramoops_src, ramoops_o, extra=('-mgeneral-regs-only',))
     objs.append(ramoops_o)
     record_hash(ramoops_src)
+
+    usbdbg_dir = src_dir / 'usbdebug'
+    usbdbg_src = usbdbg_dir / 'Q706fUsbDebugCdc.cpp'
+    usbdbg_o = fp_dir / 'Q706fUsbDebugCdc.o'
+    cxx(usbdbg_src, usbdbg_o, extra=('-I', str(usbdbg_dir)))
+    objs.append(usbdbg_o)
+    record_hash(usbdbg_src)
+    print('PASS: TB-Q706F Ramoops + bare-metal USB CDC-ACM live debug terminal staged')
 
     stubs_src = src_dir / 'Q706fDisplayStubs.c'
     stubs_o = fp_dir / 'Q706fDisplayStubs.o'
