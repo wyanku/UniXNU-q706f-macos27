@@ -19,7 +19,7 @@ schema_version = 2
 [board]
 example = false
 name = "q706f"
-kit = "q706f"
+kit = "j716f"
 soc = "SM8250"
 soc_source = "sm8250"
 os_profile = "macos-27.3-26C5035r"
