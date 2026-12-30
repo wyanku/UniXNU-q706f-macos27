@@ -426,10 +426,11 @@ def patch_r41_entry_arm64e(device_dir: Path) -> None:
             "__attribute__((weak)) bool ml_static_mfree_prepare(vm_offset_t, vm_size_t) { return false; }\n"
             "extern void j716f_rtc_on_store_ready(void) __attribute__((weak_import));",
             "// TB-Q706F arm64e Stage-1 link hooks v2 (strong definitions avoid N_WEAK_DEF & PAC auth_ptr undefs)\n"
-            "// Stack allocation alignment shift (32 KiB = 1 << 15) for 4 KiB native kernels;\n"
-            "// required by XnuPrelink fileset-26C5035r-symbols.json for AMFI _CEElementIterate.\n"
+            "// AMFI _CEElementIterate computes (sp & ((1 << shift) - 1)) < 0x80.\n"
+            "// Without 32 KiB-aligned 4K stacks, shift=15 false-fires across 32 KiB boundaries;\n"
+            "// shift=31 (mask 0x7fffffff) eliminates false positives while hardware guard pages still protect stacks.\n"
             "extern const int unixnu_kernel_stack_shift;\n"
-            "const int unixnu_kernel_stack_shift __attribute__((used)) = 15;\n"
+            "const int unixnu_kernel_stack_shift __attribute__((used)) = 31;\n"
             "void j716f_rtc_on_store_ready(void);\n"
             "void j716f_rtc_on_store_ready(void) {}\n"
             "void native_exit_trace(int pid, const char *name, int status);\n"
@@ -530,9 +531,9 @@ def patch_swpac_support_arm64e(device_dir: Path) -> None:
         raise FileNotFoundError(f"Missing {target}")
     text = target.read_text(encoding="utf-8")
     old = "volatile uint32_t native_legacy_panel_off __attribute__((weak)) = 0;"
-    new = "volatile uint32_t native_legacy_panel_off = 0;"
+    new = "extern volatile uint32_t native_legacy_panel_off;"
     if new in text and old not in text:
-        print(f"[OK] {target} already has strong native_legacy_panel_off")
+        print(f"[OK] {target} already defers native_legacy_panel_off to GopFramebuffer")
         return
     if old not in text:
         raise RuntimeError(f"Expected weak native_legacy_panel_off not found in {target}")
@@ -540,7 +541,27 @@ def patch_swpac_support_arm64e(device_dir: Path) -> None:
     if "__attribute__((weak))" in text:
         raise RuntimeError(f"Residual __attribute__((weak)) remains in {target}")
     target.write_text(text, encoding="utf-8")
-    print(f"[OK] Patched {target}: strong native_legacy_panel_off (no N_WEAK_DEF)")
+    print(f"[OK] Patched {target}: native_legacy_panel_off deferred to GopFramebuffer (no N_WEAK_DEF / no dup)")
+
+
+def patch_macos27_series(device_dir: Path) -> None:
+    series = device_dir / "patches" / "xnu-12377" / "macos27-series"
+    if not series.is_file():
+        raise FileNotFoundError(f"Missing {series}")
+    lines = series.read_text(encoding="utf-8").splitlines()
+    changed = False
+    for name in (
+        "10-arm64e-iokit-kactive-ptmf.patch",
+        "11-iodmacommand-dma-noncoherent.patch",
+    ):
+        if (series.parent / name).is_file() and name not in lines:
+            lines.append(name)
+            changed = True
+    if changed:
+        series.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        print(f"[OK] Updated {series} with arm64e IOKit kActive/PTMF & non-coherent DMA patches")
+    else:
+        print(f"[OK] {series} already contains Stage-2 IOKit/DMA patches")
 
 
 def main() -> int:
@@ -550,6 +571,7 @@ def main() -> int:
     patch_r41(args.device)
     patch_r41_entry_arm64e(args.device)
     patch_swpac_support_arm64e(args.device)
+    patch_macos27_series(args.device)
     patch_storage_script(args.device)
     run_host_tests(args.device)
     return 0

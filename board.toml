@@ -41,6 +41,9 @@ include = [
   "ArmDTPlatform",
   "ArmCpu",
   "RamBlock",
+  "GopFramebuffer",
+  "AppleKeyStoreState",
+  "SoftwareAES",
   "XnuPrelink",
   "DarwinBoot",
 ]
@@ -106,10 +109,14 @@ archives = [
   "build-libpthread-kernel.py",
   "build-j716f-swpac.py",
   "build-j716f-storage-active.py",
+  "build-q706f-display-27.py",
 ]
 
 [kernel.embedded_components]
 RamBlock = "build-j716f-storage-active.py"
+GopFramebuffer = "build-q706f-display-27.py"
+AppleKeyStoreState = "build-q706f-display-27.py"
+SoftwareAES = "build-q706f-display-27.py"
 
 [payload]
 volume = "Q706FESP"
@@ -119,12 +126,10 @@ timeout = 15
 boot_menu_theme = "oc-like"
 tools = true
 panic_screen = false
-title = "TB-Q706F macOS 27.3 (26C5035r, SW-PAC)"
+title = "TB-Q706F macOS 27.3 Desktop (26C5035r, SW-PAC)"
 # SM8250 counter runs at 19.2 MHz; timebase-hz=24000000 + timebase-user=1 scales by exact 5/4.
-# Start with conservative bring-up args (no unverified pipa-specific touch/backlight flags yet).
+# Stage-2 Graphical Desktop mode: omits -v and vc-text=1 so WindowServer owns the 2560x1600 GOP framebuffer.
 kernel_args = [
-  "-v",
-  "vc-text=1",
   "serial=3",
   "debug=0x14e",
   "kt_fixed_zones=120",
@@ -149,23 +154,31 @@ kernel_args = [
   "offline-legacy-register=1",
   "offline-legacy-phase=4",
   "offline-legacy-gop=1",
+  "offline-legacy-cpu-present=1",
   "offline-legacy-unit-scale=2",
   "offline-legacy-pm=1",
   "offline-legacy-validate=1",
   "offline-legacy-transfer=1",
   "offline-legacy-retire=1",
+  "fb-half=2",
+  "ca-fb-8bit=1",
+  "offline-key-events=1",
   "aks=1",
   "aks-sls=3",
   "aks-data-identity=2",
   "aks-keybag=1",
+  "pipa-usb=5",
   "smp=1",
   "armcpu-self-ipi=1",
   "armcpu-spi-ipi=1",
   "lite=2",
   "disable-watchdogd=1",
+  "sheng-disable-watchdogd=1",
   "wdt=-1",
   "ci-mps=0",
 ]
+# 26C5035r QuartzCore 8-bit BGRA scanout fixup (dyld_shared_cache_arm64e.03)
+text_fixups = ["dyld_shared_cache_arm64e.03,5de1134,08060037,13000014"]
 
 [payload.install]
 title = "Initialize macOS Data and boot"

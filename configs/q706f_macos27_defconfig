@@ -25,8 +25,8 @@ CONFIG_XNU_SW_PAC=y
 CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
 CONFIG_XNU_ARMVIRT_PLATFORM=n
 
-# Stage-1 bring-up keeps legacy display / Adreno off until xnu-12377 kernel boots cleanly on TB-Q706F.
-CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n
+# Stage-2 Graphical Desktop bring-up: GopFramebuffer + AppleKeyStoreState + SoftwareAES + en0 + USB Host
+CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y
 CONFIG_XNU_NATIVE_MOBILE_DISPLAY=n
 CONFIG_XNU_NATIVE_ADRENO=n
 

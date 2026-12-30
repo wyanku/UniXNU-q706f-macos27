@@ -1,4 +1,4 @@
-name: Build TB-Q706F macOS 27.3 Stage-1 (Kernel + ESP)
+name: Build TB-Q706F macOS 27.3 Stage-2 (Desktop + USB Host + ESP)
 
 on:
   workflow_dispatch:
@@ -59,13 +59,23 @@ jobs:
           path: device
           persist-credentials: false
 
-      - name: Overlay Q706F board.toml, defconfig, dts & apply dual-boot 'macos' partition patch
+      - name: Overlay Q706F board.toml, defconfig, dts, Stage-2 drivers & apply patches
         shell: bash
         run: |
           set -euo pipefail
           cp -f q706f-overlay/board.toml device/board.toml
           cp -f q706f-overlay/configs/q706f_macos27_defconfig device/configs/q706f_macos27_defconfig
           cp -f q706f-overlay/dts/q706f.dts device/dts/q706f.dts
+          rm -rf device/package/display27
+          cp -R q706f-overlay/package/display27 device/package/display27
+          cp -f q706f-overlay/scripts/build-q706f-display-27.py device/scripts/build-q706f-display-27.py
+          cp -f q706f-overlay/scripts/patch-xhci-single-ir.py device/scripts/patch-xhci-single-ir.py
+          cp -f q706f-overlay/patches/xnu-12377/*.patch device/patches/xnu-12377/
+          mkdir -p device/.cache
+          git clone --depth 1 --branch IONetworkingFamily-188 \
+            https://github.com/apple-oss-distributions/IONetworkingFamily.git \
+            device/.cache/IONetworkingFamily-188
+          echo "Q706F_IONETWORKING_FAMILY=${{ github.workspace }}/device/.cache/IONetworkingFamily-188" >> "$GITHUB_ENV"
           python3 q706f-overlay/patches/apply_q706f_macos_part_patch.py --device device
 
       - name: Checkout upstream UniXNU core
@@ -142,7 +152,7 @@ jobs:
           ./unixnu build runtime kernel --init-data -D "${{ github.workspace }}/device" --os "$OS_FLAG" 2>&1 | tee "$RUNNER_TEMP/kernel.log"
           exit "${PIPESTATUS[0]}"
 
-      - name: Run Tier 1 static ARM64e PAC/LRCPC/PSTATE rewriter & re-seal FIPS HMACs
+      - name: Patch xHCI U3/LPM/MSD/HID, run Tier 1 SW-PAC rewriter & re-seal FIPS HMACs
         id: swpac_tier1
         if: inputs.enable_swpac_tier1 == true
         run: |
@@ -150,6 +160,7 @@ jobs:
           WORK_DIR="unixnu/out/q706f/macos-27.3-26C5035r/q706f_macos27"
           K="$WORK_DIR/kernel/kernel.macho"
           test -f "$K"
+          python3 q706f-overlay/scripts/patch-xhci-single-ir.py --in-place "$K" | tee "$RUNNER_TEMP/patch-xhci.log"
           python3 device/scripts/rewrite-arm64e-pac.py \
             "$K" \
             --output "${K}.swpac" \
@@ -169,7 +180,7 @@ jobs:
             --unique-chip-id "$CHIP_ID" 2>&1 | tee "$RUNNER_TEMP/payload.log"
 
           WORK_DIR="out/q706f/macos-27.3-26C5035r/q706f_macos27"
-          STAGE="$RUNNER_TEMP/q706f-stage1-out"
+          STAGE="$RUNNER_TEMP/q706f-stage2-out"
           mkdir -p "$STAGE/logs"
 
           python3 "${{ github.workspace }}/q706f-overlay/scripts/pack_q706f_esp.py" \
@@ -188,15 +199,15 @@ jobs:
           (cd "$STAGE" && shasum -a 256 esp.img.zst kernel.macho data.dbr > SHA256SUMS.txt 2>/dev/null || shasum -a 256 esp.img.zst kernel.macho > SHA256SUMS.txt)
           ls -lh "$STAGE"
 
-      - name: Upload Q706F Stage-1 ESP, kernel, Data seed & logs
+      - name: Upload Q706F Stage-2 ESP, kernel, Data seed & logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: q706f-macos27-stage1-${{ github.run_id }}
+          name: q706f-macos27-stage2-${{ github.run_id }}
           if-no-files-found: warn
           retention-days: 14
           path: |
-            ${{ runner.temp }}/q706f-stage1-out
+            ${{ runner.temp }}/q706f-stage2-out
             ${{ runner.temp }}/*.log
             ${{ runner.temp }}/*.json
             unixnu/out/q706f/**/logs/*.log

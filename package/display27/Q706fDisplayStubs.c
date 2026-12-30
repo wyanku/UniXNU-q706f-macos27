@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// TB-Q706F Stage-2 strong (non-weak) fallback definitions for optional DPU, Adreno,
+// backlight, standby, and SoftwareAES hooks referenced by upstream GopFramebuffer,
+// AppleKeyStoreState, and SoftwareAES.
+//
+// CRITICAL for arm64e XnuPrelink: ZERO __attribute__((weak)) definitions!
+// Every definition here is strong so ld64 emits zero N_WEAK_DEF chained imports.
+#include <stddef.h>
+#include <stdint.h>
+
+extern int PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_arg);
+
+// Boot progress extension buffer consumed by KeyStoreProbe.cpp
+char boot_progress_ext[8][48];
+
+void boot_progress_stage(const char *text) {
+    (void)text;
+}
+
+// Strong override for NativeLegacyDisplay.cpp weak native_legacy_refresh_hz()
+unsigned native_legacy_refresh_hz(void) {
+    unsigned hz = 60;
+    if (PE_parse_boot_argn("vsync", &hz, (int)sizeof(hz))) {
+        if (hz < 30u) hz = 30u;
+        if (hz > 120u) hz = 120u;
+    }
+    return hz;
+}
+
+// Strong override for NativeAES.cpp weak native_aes_local_hardware_selectors()
+int native_aes_local_hardware_selectors(void) {
+    return -1;
+}
+
+// Optional GopFramebuffer / DPU / Adreno / Backlight / Standby hooks (Stage-2 CPU GOP mode)
+void sheng_gpu_note_display_wait(void) {}
+int sheng_dpu_vblank_register(void (*cb)(void *), void *ctx) { (void)cb; (void)ctx; return -19; }
+void sheng_dpu_vblank_arm(_Bool enable) { (void)enable; }
+uint64_t sheng_dpu_vblank_last_abs(void) { return 0; }
+
+_Bool native_adreno_both_rings_fences(uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) {
+    (void)a; (void)b; (void)c; (void)d; return 0;
+}
+_Bool native_adreno_fences(uint32_t *a, uint32_t *b) { (void)a; (void)b; return 0; }
+_Bool native_adreno_fences_detail(uint32_t *a, uint32_t *b, uint32_t *c) { (void)a; (void)b; (void)c; return 0; }
+_Bool native_adreno_surface_fence(uint64_t a, uint64_t b, uint64_t c, void *d) {
+    (void)a; (void)b; (void)c; (void)d; return 0;
+}
+void native_adreno_register_display_wake(void (*cb)(void *), void *ctx) { (void)cb; (void)ctx; }
+void native_adreno_arm_display_watch(uint32_t a, uint32_t b, uint32_t c, _Bool d) {
+    (void)a; (void)b; (void)c; (void)d;
+}
+void native_adreno_disarm_display_watch(void) {}
+_Bool native_adreno_ring_done_lockfree(uint32_t a[2], uint32_t *b) { (void)a; (void)b; return 0; }
+void native_adreno_scanout_released(void) {}
+
+_Bool native_dpu_ubwc_ready(void) { return 0; }
+void native_dpu_set_scanout_slot(unsigned slot, uint64_t pa) { (void)slot; (void)pa; }
+_Bool native_dpu_retain_ubwc_companion(uint64_t pa, void **out, uint32_t *total_bytes,
+                                       uint32_t *pixel_offset, uint32_t *pixel_pitch, uint32_t *flag_pitch) {
+    (void)pa; (void)out; (void)total_bytes; (void)pixel_offset; (void)pixel_pitch; (void)flag_pitch;
+    return 0;
+}
+_Bool native_dpu_query_ubwc_surface(uint64_t pa, uint32_t *total_bytes, uint32_t *pixel_offset,
+                                    uint32_t *pixel_pitch, uint32_t *flag_pitch) {
+    (void)pa; (void)total_bytes; (void)pixel_offset; (void)pixel_pitch; (void)flag_pitch;
+    return 0;
+}
+_Bool native_dpu_ubwc_companion_matches(uint64_t pa, const void *desc, _Bool active) {
+    (void)pa; (void)desc; (void)active;
+    return !active && !desc;
+}
+
+uint64_t native_legacy_surface_plane_offset(void *s, uint32_t p) { (void)s; (void)p; return 0; }
+uint64_t native_legacy_surface_plane_stride(void *s, uint32_t p) { (void)s; (void)p; return 0; }
+uint64_t native_legacy_surface_plane_width(void *s, uint32_t p) { (void)s; (void)p; return 0; }
+uint64_t native_legacy_surface_plane_height(void *s, uint32_t p) { (void)s; (void)p; return 0; }
+uint64_t native_legacy_surface_plane_element(void *s, uint32_t p) { (void)s; (void)p; return 0; }
+uint64_t native_legacy_surface_plane_size(void *s, uint32_t p) { (void)s; (void)p; return 0; }
+void *native_legacy_surface_copy_value(void *s, const char *k, uint32_t *o) { (void)s; (void)k; (void)o; return 0; }
+
+int qcom_dsi_backlight_set_level(int32_t level_q16) { (void)level_q16; return 0; }
+int sheng_backlight_set_level(int32_t level_q16) { (void)level_q16; return 0; }
+int qcom_dsi_backlight_set_nits(int32_t nits_q16) { (void)nits_q16; return 0; }
+
+void sheng_display_standby_notify(_Bool off) { (void)off; }
+_Bool sheng_display_standby_mmio_ready(void) { return 1; }
+_Bool sheng_display_standby_wait_awake(void) { return 1; }
+
+uint32_t native_ufs_dpu_map(unsigned slot, const uint64_t *pages, unsigned count) {
+    (void)slot; (void)pages; (void)count; return 0;
+}
+volatile uint32_t native_ufs_dpu_state = 0;
+
+int native_legacy_relbufinfo_notify_dispatch(void *d, uint32_t s, uint64_t t1, uint64_t t2) {
+    (void)d; (void)s; (void)t1; (void)t2; return 0;
+}
