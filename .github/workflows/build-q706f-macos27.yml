@@ -98,12 +98,16 @@ jobs:
 
       - name: Install host build tools
         run: |
-          brew install llvm lld cmake ninja dtc mtools dosfstools zstd
+          brew install llvm lld cmake ninja dtc mtools dosfstools zstd openssl@3 blacktop/tap/ipsw
+          if ! command -v lzfse >/dev/null; then
+            brew install lzfse || true
+          fi
           if ! command -v unifdef >/dev/null; then
             brew install unifdef
             echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
           fi
           echo "$(brew --prefix dosfstools)/sbin" >> "$GITHUB_PATH"
+          ipsw version
           df -h "$GITHUB_WORKSPACE"
 
       - name: Configure, fetch sources & IPSW, and validate TB-Q706F macOS 27.3 target
@@ -127,12 +131,12 @@ jobs:
           ./unixnu fetch -D "${{ github.workspace }}/device" --os "$OS_FLAG"
           ./unixnu ipsw fetch -D "${{ github.workspace }}/device" --os "$OS_FLAG"
 
-      - name: Build xnu-12377 SW-PAC kernel + APFS Data seed (--init-data)
+      - name: Build runtime (Data seed + trustcache) & xnu-12377 SW-PAC kernel
         id: kernel
         working-directory: unixnu
         run: |
           set -euo pipefail
-          ./unixnu build kernel --init-data -D "${{ github.workspace }}/device" --os "$OS_FLAG" 2>&1 | tee "$RUNNER_TEMP/kernel.log"
+          ./unixnu build runtime kernel --init-data -D "${{ github.workspace }}/device" --os "$OS_FLAG" 2>&1 | tee "$RUNNER_TEMP/kernel.log"
           exit "${PIPESTATUS[0]}"
 
       - name: Run Tier 1 static ARM64e PAC/LRCPC/PSTATE rewriter

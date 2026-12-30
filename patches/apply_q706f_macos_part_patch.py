@@ -208,11 +208,28 @@ def run_host_tests(device_dir: Path) -> None:
                 print(f"[NOTE] Skipping standalone R41RootWindowModel compile ({r.stderr.splitlines()[0] if r.stderr else 'header layout'})")
 
 
+def patch_storage_script(device_dir: Path) -> None:
+    target = device_dir / "scripts" / "build-j716f-storage-active.py"
+    if not target.is_file():
+        raise FileNotFoundError(f"Missing {target}")
+    text = target.read_text(encoding="utf-8")
+    old = "    if board.get('board', {}).get('name') != 'j716f':"
+    new = "    if board.get('board', {}).get('name') not in ('j716f', 'q706f'):"
+    if new in text:
+        print(f"[OK] {target} already accepts board.name == 'q706f'")
+        return
+    if old not in text:
+        raise RuntimeError(f"Expected board.name check not found in {target}")
+    target.write_text(text.replace(old, new, 1), encoding="utf-8")
+    print(f"[OK] Patched {target}: accepts board.name in ('j716f', 'q706f')")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--device", type=Path, required=True, help="Path to staged UniXNU-j716f/q706f device tree")
     args = ap.parse_args()
     patch_r41(args.device)
+    patch_storage_script(args.device)
     run_host_tests(args.device)
     return 0
 
