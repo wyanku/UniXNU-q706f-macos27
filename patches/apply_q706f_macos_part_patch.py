@@ -267,85 +267,159 @@ def patch_storage_script(device_dir: Path) -> None:
 
 
 def patch_r41_entry_arm64e(device_dir: Path) -> None:
-    """Resolve the 3 arm64e.kernel PAC link symbols missing in Stage-1 macOS 27.3 builds:
-    1. j716f_rtc_on_store_ready (weak_import in R41Entry.cpp, J716fRtc not linked in Stage-1)
-    2. native_exit_trace (weak_import in macos-droidvm-k27-parity.patch kern_exit.c)
-    3. native_ufs_store_readv (weak_import in RamBlock NativeRamBlock.cpp pipelined reads)
+    """Adapt R41Entry.cpp for TB-Q706F arm64e macOS 27.3 Stage-1:
+    1. Replace iPadOS 17.7.11 APFS volume UUIDs with macOS 27.3 (26C5035r) UUIDs.
+    2. Remove all __attribute__((weak)) definitions so arm64e ld64 emits zero
+       N_WEAK_DEF DYLD_CHAINED_IMPORT entries (which XnuPrelink rejects).
+       - arm64_platform_sleep_hook -> pure extern (strongly defined by 15-pipa-platform-sleep.patch)
+       - ml_static_mfree_prepare   -> removed (strongly defined by payload-addon-release.patch)
+       - native_ufs_store_* (7 fns)-> strong definitions
+    3. Export strong unixnu_kernel_stack_shift=15 (XnuPrelink 26C5035r AMFI reviewed site),
+       j716f_rtc_on_store_ready, native_exit_trace, and native_ufs_store_readv.
     """
     target = device_dir / "package" / "storage" / "r41" / "R41Entry.cpp"
     if not target.is_file():
         raise FileNotFoundError(f"Missing {target}")
     text = target.read_text(encoding="utf-8")
-    if "TB-Q706F arm64e Stage-1 link hooks" in text:
-        print(f"[OK] {target} already patched with arm64e Stage-1 link symbols")
+    if "TB-Q706F arm64e Stage-1 link hooks v2" in text:
+        print(f"[OK] {target} already patched with arm64e Stage-1 hooks v2")
         return
 
-    old_decl = "extern void j716f_rtc_on_store_ready(void) __attribute__((weak_import));"
-    new_decl = (
-        "// TB-Q706F arm64e Stage-1 link hooks (strong definitions avoid N_WEAK_DEF & PAC auth_ptr undefs)\n"
-        "// Stack allocation alignment shift (32 KiB = 1 << 15) for 4 KiB native kernels;\n"
-        "// required by XnuPrelink fileset-26C5035r-symbols.json for AMFI _CEElementIterate.\n"
-        "extern const int unixnu_kernel_stack_shift;\n"
-        "const int unixnu_kernel_stack_shift __attribute__((used)) = 15;\n"
-        "void j716f_rtc_on_store_ready(void);\n"
-        "void j716f_rtc_on_store_ready(void) {}\n"
-        "void native_exit_trace(int pid, const char *name, int status);\n"
-        "void native_exit_trace(int pid, const char *name, int status) {\n"
-        "  (void)pid;\n"
-        "  (void)name;\n"
-        "  (void)status;\n"
-        "}"
-    )
-    if old_decl not in text:
-        raise RuntimeError(f"Expected j716f_rtc_on_store_ready weak_import not found in {target}")
-    text = text.replace(old_decl, new_decl, 1)
+    replacements = [
+        (
+            'extern "C" __attribute__((weak)) void (*arm64_platform_sleep_hook)(boolean_t) = nullptr;',
+            'extern "C" void (*arm64_platform_sleep_hook)(boolean_t);',
+            "arm64_platform_sleep_hook weak def",
+        ),
+        (
+            'constexpr char kSystemOsUuid[] = "8846FE78-2910-4297-AF97-D59BB6F8FC16";',
+            'constexpr char kSystemOsUuid[] = "6678E466-2F88-4C56-9408-DC7361BAA0BA";',
+            "kSystemOsUuid (macOS 27.3 26C5035r)",
+        ),
+        (
+            'constexpr char kOsRootUuid[] = "04769D26-2CA0-4825-B443-E2E5F88300F2";',
+            'constexpr char kOsRootUuid[] = "84581E99-85BE-4957-AC53-2947E887B3E4";',
+            "kOsRootUuid (macOS 27.3 26C5035r)",
+        ),
+        (
+            "__attribute__((weak)) bool ml_static_mfree_prepare(vm_offset_t, vm_size_t) { return false; }\n"
+            "extern void j716f_rtc_on_store_ready(void) __attribute__((weak_import));",
+            "// TB-Q706F arm64e Stage-1 link hooks v2 (strong definitions avoid N_WEAK_DEF & PAC auth_ptr undefs)\n"
+            "// Stack allocation alignment shift (32 KiB = 1 << 15) for 4 KiB native kernels;\n"
+            "// required by XnuPrelink fileset-26C5035r-symbols.json for AMFI _CEElementIterate.\n"
+            "extern const int unixnu_kernel_stack_shift;\n"
+            "const int unixnu_kernel_stack_shift __attribute__((used)) = 15;\n"
+            "void j716f_rtc_on_store_ready(void);\n"
+            "void j716f_rtc_on_store_ready(void) {}\n"
+            "void native_exit_trace(int pid, const char *name, int status);\n"
+            "void native_exit_trace(int pid, const char *name, int status) {\n"
+            "  (void)pid;\n"
+            "  (void)name;\n"
+            "  (void)status;\n"
+            "}",
+            "ml_static_mfree_prepare + j716f_rtc_on_store_ready",
+        ),
+        (
+            "    if (&j716f_rtc_on_store_ready) j716f_rtc_on_store_ready();",
+            "    j716f_rtc_on_store_ready();",
+            "j716f_rtc_on_store_ready call site",
+        ),
+        (
+            "__attribute__((weak)) unsigned native_ufs_store_mode(void) {",
+            "unsigned native_ufs_store_mode(void) {",
+            "native_ufs_store_mode",
+        ),
+        (
+            "__attribute__((weak)) int native_ufs_store_open(uint64_t blocks, uint64_t *first,",
+            "int native_ufs_store_open(uint64_t blocks, uint64_t *first,",
+            "native_ufs_store_open",
+        ),
+        (
+            "__attribute__((weak)) int native_ufs_store_read(uint64_t block, uint32_t count, void *dst) {",
+            "int native_ufs_store_read(uint64_t block, uint32_t count, void *dst) {",
+            "native_ufs_store_read",
+        ),
+        (
+            "__attribute__((weak)) int native_ufs_store_write(uint64_t block, uint32_t count, const void *src) {",
+            "struct NativeUfsStoreRun {\n"
+            "  uint64_t rel;\n"
+            "  uint32_t blocks;\n"
+            "  void *dst;\n"
+            "};\n"
+            "\n"
+            "int native_ufs_store_readv(const NativeUfsStoreRun *runs, uint32_t count);\n"
+            "int native_ufs_store_readv(const NativeUfsStoreRun *runs, uint32_t count) {\n"
+            "  if (!runs || !count) return 0;\n"
+            "  constexpr uint32_t kMaxCoalesceBlocks = 64U;\n"
+            "  uint32_t index = 0;\n"
+            "  while (index < count) {\n"
+            "    const uint64_t rel = runs[index].rel;\n"
+            "    uint32_t blocks = runs[index].blocks;\n"
+            "    uint8_t *dst = static_cast<uint8_t *>(runs[index].dst);\n"
+            "    if (!dst || !blocks) return 0;\n"
+            "    ++index;\n"
+            "    while (index < count && runs[index].blocks && blocks <= kMaxCoalesceBlocks &&\n"
+            "           runs[index].blocks <= kMaxCoalesceBlocks - blocks &&\n"
+            "           runs[index].rel == rel + blocks &&\n"
+            "           static_cast<uint8_t *>(runs[index].dst) ==\n"
+            "               dst + static_cast<uint64_t>(blocks) * 4096ULL) {\n"
+            "      blocks += runs[index].blocks;\n"
+            "      ++index;\n"
+            "    }\n"
+            "    if (!native_ufs_store_read(rel, blocks, dst)) return 0;\n"
+            "  }\n"
+            "  return 1;\n"
+            "}\n"
+            "\n"
+            "int native_ufs_store_write(uint64_t block, uint32_t count, const void *src) {",
+            "native_ufs_store_readv + native_ufs_store_write",
+        ),
+        (
+            "__attribute__((weak)) int native_ufs_store_write_cached(uint64_t block, uint32_t count,",
+            "int native_ufs_store_write_cached(uint64_t block, uint32_t count,",
+            "native_ufs_store_write_cached",
+        ),
+        (
+            "__attribute__((weak)) int native_ufs_store_sync(void) {",
+            "int native_ufs_store_sync(void) {",
+            "native_ufs_store_sync",
+        ),
+        (
+            "__attribute__((weak)) unsigned native_ufs_store_gpt_check(void) {",
+            "unsigned native_ufs_store_gpt_check(void) {",
+            "native_ufs_store_gpt_check",
+        ),
+    ]
 
-    old_call = "    if (&j716f_rtc_on_store_ready) j716f_rtc_on_store_ready();"
-    new_call = "    j716f_rtc_on_store_ready();"
-    if old_call not in text:
-        raise RuntimeError(f"Expected j716f_rtc_on_store_ready call site not found in {target}")
-    text = text.replace(old_call, new_call, 1)
+    for old, new, label in replacements:
+        if old not in text:
+            raise RuntimeError(f"Expected anchor for {label} not found in {target}")
+        text = text.replace(old, new, 1)
 
-    old_write = '__attribute__((weak)) int native_ufs_store_write(uint64_t block, uint32_t count, const void *src) {'
-    new_readv_and_write = (
-        "struct NativeUfsStoreRun {\n"
-        "  uint64_t rel;\n"
-        "  uint32_t blocks;\n"
-        "  void *dst;\n"
-        "};\n"
-        "\n"
-        "int native_ufs_store_readv(const NativeUfsStoreRun *runs, uint32_t count);\n"
-        "int native_ufs_store_readv(const NativeUfsStoreRun *runs, uint32_t count) {\n"
-        "  if (!runs || !count) return 0;\n"
-        "  constexpr uint32_t kMaxCoalesceBlocks = 64U;\n"
-        "  uint32_t index = 0;\n"
-        "  while (index < count) {\n"
-        "    const uint64_t rel = runs[index].rel;\n"
-        "    uint32_t blocks = runs[index].blocks;\n"
-        "    uint8_t *dst = static_cast<uint8_t *>(runs[index].dst);\n"
-        "    if (!dst || !blocks) return 0;\n"
-        "    ++index;\n"
-        "    while (index < count && runs[index].blocks && blocks <= kMaxCoalesceBlocks &&\n"
-        "           runs[index].blocks <= kMaxCoalesceBlocks - blocks &&\n"
-        "           runs[index].rel == rel + blocks &&\n"
-        "           static_cast<uint8_t *>(runs[index].dst) ==\n"
-        "               dst + static_cast<uint64_t>(blocks) * 4096ULL) {\n"
-        "      blocks += runs[index].blocks;\n"
-        "      ++index;\n"
-        "    }\n"
-        "    if (!native_ufs_store_read(rel, blocks, dst)) return 0;\n"
-        "  }\n"
-        "  return 1;\n"
-        "}\n"
-        "\n"
-        + old_write
-    )
-    if old_write not in text:
-        raise RuntimeError(f"Expected native_ufs_store_write anchor not found in {target}")
-    text = text.replace(old_write, new_readv_and_write, 1)
+    if "__attribute__((weak))" in text:
+        raise RuntimeError(f"Residual __attribute__((weak)) remains in {target}")
 
     target.write_text(text, encoding="utf-8")
-    print(f"[OK] Patched {target}: added j716f_rtc_on_store_ready, native_exit_trace, native_ufs_store_readv")
+    print(f"[OK] Patched {target}: macOS 27.3 UUIDs, zero __attribute__((weak)), arm64e hooks + readv")
+
+
+def patch_swpac_support_arm64e(device_dir: Path) -> None:
+    target = device_dir / "package" / "swpac" / "J716fSwPacSupport.cpp"
+    if not target.is_file():
+        raise FileNotFoundError(f"Missing {target}")
+    text = target.read_text(encoding="utf-8")
+    old = "volatile uint32_t native_legacy_panel_off __attribute__((weak)) = 0;"
+    new = "volatile uint32_t native_legacy_panel_off = 0;"
+    if new in text and old not in text:
+        print(f"[OK] {target} already has strong native_legacy_panel_off")
+        return
+    if old not in text:
+        raise RuntimeError(f"Expected weak native_legacy_panel_off not found in {target}")
+    text = text.replace(old, new, 1)
+    if "__attribute__((weak))" in text:
+        raise RuntimeError(f"Residual __attribute__((weak)) remains in {target}")
+    target.write_text(text, encoding="utf-8")
+    print(f"[OK] Patched {target}: strong native_legacy_panel_off (no N_WEAK_DEF)")
 
 
 def main() -> int:
@@ -354,6 +428,7 @@ def main() -> int:
     args = ap.parse_args()
     patch_r41(args.device)
     patch_r41_entry_arm64e(args.device)
+    patch_swpac_support_arm64e(args.device)
     patch_storage_script(args.device)
     run_host_tests(args.device)
     return 0
