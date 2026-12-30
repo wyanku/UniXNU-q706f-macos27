@@ -840,13 +840,219 @@ public:
     print('PASS: 26C5035r PipaUsbXhci (427-slot AppleUSBXHCI, PAC diversities verified) staged')
 
     # =========================================================================
-    # 6. Strong (non-weak) fallback stubs + automated N_WEAK_DEF guard
+    # 6. Adreno 650 GPU (GpuProbe + 272-slot AGXAccelerator + GMU/SQE/ZAP fw)
+    # =========================================================================
+    gmu_p = next(
+        (p for p in (
+            Path(os.environ['Q706F_GMU_FIRMWARE']) if os.environ.get('Q706F_GMU_FIRMWARE') else None,
+            Path(os.environ['PIPA_GMU_FIRMWARE']) if os.environ.get('PIPA_GMU_FIRMWARE') else None,
+            device_dir / '.cache/firmware/gpu/a650_gmu.bin',
+            ROOT / '.cache/firmware/gpu/a650_gmu.bin',
+        ) if p and p.is_file()),
+        None,
+    )
+    sqe_p = next(
+        (p for p in (
+            Path(os.environ['Q706F_SQE_FIRMWARE']) if os.environ.get('Q706F_SQE_FIRMWARE') else None,
+            Path(os.environ['PIPA_SQE_FIRMWARE']) if os.environ.get('PIPA_SQE_FIRMWARE') else None,
+            device_dir / '.cache/firmware/linux-firmware/a650_sqe.fw',
+            ROOT / '.cache/firmware/linux-firmware/a650_sqe.fw',
+        ) if p and p.is_file()),
+        None,
+    )
+    zap_p = next(
+        (p for p in (
+            Path(os.environ['Q706F_ZAP_FIRMWARE']) if os.environ.get('Q706F_ZAP_FIRMWARE') else None,
+            Path(os.environ['PIPA_ZAP_FIRMWARE']) if os.environ.get('PIPA_ZAP_FIRMWARE') else None,
+            device_dir / '.cache/firmware/gpu/a650_zap.elf',
+            ROOT / '.cache/firmware/gpu/a650_zap.elf',
+        ) if p and p.is_file()),
+        None,
+    )
+    require(gmu_p is not None and sqe_p is not None and zap_p is not None,
+            f'Missing Adreno 650 firmware blobs: gmu={gmu_p} sqe={sqe_p} zap={zap_p}')
+
+    smmu_inc = next(
+        (p for p in (device_dir / 'kits/ArmSmmu4K', ROOT / 'kits/ArmSmmu4K') if p.is_dir()),
+        ROOT / 'kits/ArmSmmu4K',
+    )
+    adreno_src_inc = next(
+        (p for p in (ROOT / 'build/adreno650/src', device_dir / 'drivers/Adreno650', ROOT / 'drivers/Adreno650')
+         if (p / 'NativeAdrenoABI.h').is_file()),
+        ROOT / 'build/adreno650/src',
+    )
+    gpu_src = src_dir / 'GpuProbe.cpp'
+    gpu_o = fp_dir / 'GpuProbe.o'
+    cxx(
+        gpu_src,
+        gpu_o,
+        extra=(
+            '-I', str(adreno_src_inc),
+            '-I', str(smmu_inc),
+            '-I', str(ROOT / 'kits/AdrenoFirmware'),
+            '-I', str(ROOT / 'kits/AdrenoPM4'),
+        ),
+    )
+    objs.append(gpu_o)
+    record_hash(gpu_src)
+
+    # Wire real macOS 27.3 (26C5035r) IOGraphicsFamily::IOAccelerator subclass (AGXAccelerator, size=136, 272 slots)
+    accel_plan_p = next(
+        (p for p in (
+            ROOT / 'scripts/data/ioaccelerator-base-abi-26C5035r.json',
+            (core_dir / 'scripts/data/ioaccelerator-base-abi-26C5035r.json') if core_dir else None,
+        ) if p and p.is_file()),
+        None,
+    )
+    require(accel_plan_p is not None, 'Missing scripts/data/ioaccelerator-base-abi-26C5035r.json')
+    aplan = json.loads(accel_plan_p.read_text(encoding='utf-8'))
+    require(
+        aplan.get('base_class') == 'IOAccelerator'
+        and aplan.get('instance_bytes') == 136
+        and aplan.get('virtual_entries') == 272
+        and not aplan.get('operational_overrides'),
+        f'Unexpected 26C5035r IOAccelerator ABI plan: {accel_plan_p}',
+    )
+    (fp_dir / 'OriginalAcceleratorABI.h').write_text(
+        '// SPDX-License-Identifier: MIT\n'
+        '#pragma once\n'
+        '#include <IOKit/IOService.h>\n'
+        'class IOAccelerator : public IOService {\n'
+        ' OSDeclareAbstractStructors(IOAccelerator)\n'
+        '};\n'
+        '#define NATIVE_ACCELERATOR_BASE IOAccelerator\n'
+        'static_assert(sizeof(IOService)==136 && sizeof(NATIVE_ACCELERATOR_BASE)==136,'
+        '"Qualified original accelerator base extent");\n',
+        encoding='utf-8',
+    )
+    accel_cpp = fp_dir / 'NativeAdrenoAccelerator.cpp'
+    accel_cpp.write_text(
+        '// SPDX-License-Identifier: MIT\n'
+        '#include "OriginalAcceleratorABI.h"\n'
+        '#include <IOKit/IOUserClient.h>\n'
+        'extern "C" IOReturn native_adreno_new_user_client(IOService *,task_t,void *,UInt32,OSDictionary *,IOUserClient **,unsigned);\n'
+        'extern "C" boolean_t PE_parse_boot_argn(const char *,void *,int);\n'
+        'extern "C" void native_adreno_note_property_read(const char *);\n'
+        'class AGXAccelerator : public NATIVE_ACCELERATOR_BASE {\n'
+        '    OSDeclareDefaultStructors(AGXAccelerator)\n'
+        'public:\n'
+        '    IOReturn newUserClient(task_t owningTask,void *securityID,UInt32 type,OSDictionary *properties,\n'
+        '        IOUserClient **handler) APPLE_KEXT_OVERRIDE;\n'
+        '    OSObject *copyProperty(const OSSymbol *key) const APPLE_KEXT_OVERRIDE;\n'
+        '    OSObject *copyProperty(const OSString *key) const APPLE_KEXT_OVERRIDE;\n'
+        '    OSObject *copyProperty(const char *key) const APPLE_KEXT_OVERRIDE;\n'
+        '};\n'
+        'OSDefineMetaClassAndStructors(AGXAccelerator,NATIVE_ACCELERATOR_BASE)\n'
+        'IOReturn AGXAccelerator::newUserClient(task_t owningTask,void *securityID,UInt32 type,OSDictionary *properties,\n'
+        '    IOUserClient **handler) {\n'
+        '    unsigned limit=0;\n'
+        '    PE_parse_boot_argn("gpu-metal-opens",&limit,sizeof(limit));\n'
+        '    return native_adreno_new_user_client(this,owningTask,securityID,type,properties,handler,limit);\n'
+        '}\n'
+        'OSObject *AGXAccelerator::copyProperty(const OSSymbol *key) const {\n'
+        '    native_adreno_note_property_read(key?key->getCStringNoCopy():nullptr);\n'
+        '    return IORegistryEntry::copyProperty(key);\n'
+        '}\n'
+        'OSObject *AGXAccelerator::copyProperty(const OSString *key) const {\n'
+        '    native_adreno_note_property_read(key?key->getCStringNoCopy():nullptr);\n'
+        '    return IORegistryEntry::copyProperty(key);\n'
+        '}\n'
+        'OSObject *AGXAccelerator::copyProperty(const char *key) const {\n'
+        '    native_adreno_note_property_read(key);\n'
+        '    return IORegistryEntry::copyProperty(key);\n'
+        '}\n'
+        'extern "C" IOService *native_adreno_accelerator_allocate(void) {return new AGXAccelerator;}\n'
+        'extern "C" unsigned native_adreno_accelerator_instance_size(void) {return sizeof(AGXAccelerator);}\n',
+        encoding='utf-8',
+    )
+    accel_o = fp_dir / 'NativeAdrenoAccelerator.o'
+    accel_lo = fp_dir / 'NativeAdrenoAccelerator.late.o'
+    cxx(accel_cpp, accel_o, extra=('-I', str(fp_dir), '-Wno-overloaded-virtual'))
+    stage_late_init(accel_o, accel_lo, 'NativeAdrenoAccelerator.cpp')
+    acc_syms = obj_symbols(accel_o.read_bytes())
+    acc_bind = {
+        '__ZN13IOAcceleratorC2EPK11OSMetaClass': int(aplan['protected_compatible_constructor_aliases'][0], 16),
+        '__ZN13IOAcceleratorD2Ev': int(aplan['nondeleting_destructor'], 16),
+        '__ZN13IOAccelerator10gMetaClassE': int(aplan['metaclass'], 16),
+    }
+    acc_undef = {nm for nm, _, k, _ in acc_syms if k == 1 and '13IOAccelerator' in nm}
+    require(bool(acc_undef) and not (acc_undef - set(acc_bind)),
+            f'Unexpected IOAccelerator imports: {sorted(acc_undef - set(acc_bind))}')
+    objs += emit_trampolines(
+        'accel',
+        {nm: acc_bind[nm] for nm in acc_undef},
+        {'__ZN13IOAccelerator10gMetaClassE'},
+        int(aplan['collection_slide'], 16),
+    )
+    objs.append(accel_lo)
+
+    for stem, sym, fw_path, check_elf in (
+        ('GmuFirmware', 'native_gpu_gmu_firmware', gmu_p, False),
+        ('SqeFirmware', 'native_gpu_sqe_firmware', sqe_p, False),
+        ('ZapFirmware', 'native_gpu_zap_firmware', zap_p, True),
+    ):
+        blob = fw_path.read_bytes()
+        if check_elf:
+            require(len(blob) >= 52 and blob[:5] == b'\x7fELF\x01', f'{fw_path} is not a 32-bit ELF')
+        elif stem == 'SqeFirmware':
+            require(len(blob) >= 8 and len(blob) % 4 == 0, f'{fw_path} is not an SQE image')
+            sqe_ver = int.from_bytes(blob[4:8], 'little') & 0xFFF
+            require(sqe_ver >= 0x095, f'{fw_path} SQE version 0x{sqe_ver:03x} < 0x095 (need linux-firmware qcom/a650_sqe.fw)')
+        else:
+            require(len(blob) >= 16 and len(blob) % 4 == 0, f'{fw_path} is not a GMU block image')
+        fw_c = fp_dir / f'{stem}.c'
+        fw_o = fp_dir / f'{stem}.o'
+        fw_c.write_text(
+            f'// {fw_path.name}, sha256 {hashlib.sha256(blob).hexdigest()}\n#include <stdint.h>\n'
+            f'const uint8_t {sym}[] __attribute__((section("__DATA_CONST,__const"), aligned(16))) = '
+            f'{{{",".join(map(str, blob))}}};\n'
+            f'const uint32_t {sym}_size = {len(blob)};\n',
+            encoding='utf-8',
+        )
+        cc(fw_c, fw_o)
+        objs.append(fw_o)
+    print('PASS: 26C5035r Adreno 650 (GpuProbe + 272-slot AGXAccelerator + GMU/SQE/ZAP firmware) staged')
+
+    # =========================================================================
+    # 7. Strong (non-weak) fallback stubs + cross-archive & N_WEAK_DEF guard
     # =========================================================================
     stubs_src = src_dir / 'Q706fDisplayStubs.c'
     stubs_o = fp_dir / 'Q706fDisplayStubs.o'
     cc(stubs_src, stubs_o)
     objs.append(stubs_o)
     record_hash(stubs_src)
+
+    # Inspect libAdreno650.a (built before us) and emit strong zero definitions for any
+    # optional weak_import globals referenced by GpuProbe.cpp that libAdreno650.a does not define.
+    adreno_archive = ROOT / 'build/adreno650/libAdreno650.a'
+    adreno_defined: set[str] = set()
+    if adreno_archive.is_file():
+        nm_out = run(['xcrun', 'nm', '-gP', adreno_archive]).splitlines()
+        adreno_defined = {ln.split()[0] for ln in nm_out if len(ln.split()) > 1 and ln.split()[1] in 'TSDBC'}
+
+    opt_gpu_globals = {
+        '_native_adreno_cache_stats': 'volatile uint64_t native_adreno_cache_stats[5];',
+        '_native_adreno_coherence': 'volatile uint32_t native_adreno_coherence[8];',
+        '_native_adreno_dram_read32': 'int (*native_adreno_dram_read32)(uint64_t, uint32_t *) = 0;',
+        '_native_adreno_bank_fault_end': 'int (*native_adreno_bank_fault_end)(unsigned) = 0;',
+        '_native_adreno_submit_phase': 'volatile uint64_t native_adreno_submit_phase[7];',
+        '_native_adreno_wc_distrusted': 'volatile uint32_t native_adreno_wc_distrusted = 0;',
+        '_native_adreno_wc_audit': 'volatile uint32_t native_adreno_wc_audit[6];',
+        '_native_adreno_stall_mem': 'volatile uint32_t native_adreno_stall_mem[4 + 3 * 17 + 4];',
+        '_native_adreno_unstick': 'volatile uint32_t native_adreno_unstick[15];',
+        '_native_adreno_fence_wait': 'volatile uint32_t native_adreno_fence_wait[8];',
+    }
+    missing_opt_lines = ['#include <stdint.h>']
+    for sym_name, decl in sorted(opt_gpu_globals.items()):
+        if sym_name not in adreno_defined:
+            missing_opt_lines.append(decl)
+    if len(missing_opt_lines) > 1:
+        opt_c = fp_dir / 'Q706fGpuOptStubs.c'
+        opt_o = fp_dir / 'Q706fGpuOptStubs.o'
+        opt_c.write_text('\n'.join(missing_opt_lines) + '\n', encoding='utf-8')
+        cc(opt_c, opt_o)
+        objs.append(opt_o)
+        print(f'Emitted {len(missing_opt_lines) - 1} strong optional Adreno globals not in libAdreno650.a')
 
     strong_defs: set[str] = set()
     weak_defs: set[str] = set()
@@ -859,12 +1065,14 @@ public:
                     weak_defs.add(nm)
                 else:
                     strong_defs.add(nm)
-    uncovered_c_weaks = sorted(nm for nm in (weak_defs - strong_defs) if not nm.startswith('__Z'))
+    dups = sorted((strong_defs & adreno_defined) - {'_g_kernel_kmod_info'})
+    require(not dups, f'Duplicate strong symbols between libNativeLegacyDisplay.late.a and libAdreno650.a: {dups}')
+    uncovered_c_weaks = sorted(nm for nm in (weak_defs - strong_defs - adreno_defined) if not nm.startswith('__Z'))
     require(
         not uncovered_c_weaks,
         f'Uncovered extern "C" N_WEAK_DEF symbols would break arm64e XnuPrelink: {uncovered_c_weaks}',
     )
-    print(f'PASS: arm64e N_WEAK_DEF audit clean ({len(weak_defs)} weak defs, 0 uncovered extern "C" weak defs)')
+    print(f'PASS: arm64e N_WEAK_DEF & cross-archive audit clean ({len(weak_defs)} weak defs, 0 dupes, 0 uncovered C weaks)')
 
     # Archive libNativeLegacyDisplay.late.a and emit build-report.json
     archive = OUT / 'libNativeLegacyDisplay.late.a'
@@ -873,7 +1081,7 @@ public:
     (OUT / 'build-report.json').write_text(
         json.dumps(
             {
-                'mode': 'q706f-macos-27.3-stage2',
+                'mode': 'q706f-macos-27.3-stage3-gpu',
                 'archive_sha256': sha(archive),
                 'source_sha256': src_hashes,
                 'original_code_modified': False,

@@ -32,31 +32,29 @@ int native_aes_local_hardware_selectors(void) {
     return -1;
 }
 
-// Optional GopFramebuffer / DPU / Adreno / Backlight / Standby hooks (Stage-2 CPU GOP mode)
+// Optional GopFramebuffer / DPU / Adreno / Backlight / Standby hooks
+// (Stage-3: Adreno 650 libAdreno650.a + GpuProbe.cpp now strongly define
+//  native_adreno_both_rings_fences, native_adreno_fences, native_adreno_fences_detail,
+//  native_adreno_register_display_wake, native_adreno_arm_display_watch,
+//  and native_adreno_disarm_display_watch.)
 void sheng_gpu_note_display_wait(void) {}
 int sheng_dpu_vblank_register(void (*cb)(void *), void *ctx) { (void)cb; (void)ctx; return -19; }
 void sheng_dpu_vblank_arm(_Bool enable) { (void)enable; }
 uint64_t sheng_dpu_vblank_last_abs(void) { return 0; }
 
-_Bool native_adreno_both_rings_fences(uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) {
-    (void)a; (void)b; (void)c; (void)d; return 0;
-}
-_Bool native_adreno_fences(uint32_t *a, uint32_t *b) { (void)a; (void)b; return 0; }
-_Bool native_adreno_fences_detail(uint32_t *a, uint32_t *b, uint32_t *c) { (void)a; (void)b; (void)c; return 0; }
 _Bool native_adreno_surface_fence(uint64_t a, uint64_t b, uint64_t c, void *d) {
     (void)a; (void)b; (void)c; (void)d; return 0;
 }
-void native_adreno_register_display_wake(void (*cb)(void *), void *ctx) { (void)cb; (void)ctx; }
-void native_adreno_arm_display_watch(uint32_t a, uint32_t b, uint32_t c, _Bool d) {
-    (void)a; (void)b; (void)c; (void)d;
-}
-void native_adreno_disarm_display_watch(void) {}
 _Bool native_adreno_ring_done_lockfree(uint32_t a[2], uint32_t *b) { (void)a; (void)b; return 0; }
 void native_adreno_scanout_released(void) {}
 _Bool native_gpu_trace_enabled(void) { return 0; }
 void native_gpu_trace_record(uint32_t a, uint32_t b, uint64_t c, uint64_t d) {
     (void)a; (void)b; (void)c; (void)d;
 }
+
+// Strong zero defaults for optional board sensors referenced by GpuProbe.cpp
+volatile int32_t native_thermal_stats[16];
+volatile uint32_t native_touch_seq = 0;
 
 _Bool native_dpu_ubwc_ready(void) { return 0; }
 void native_dpu_set_scanout_slot(unsigned slot, uint64_t pa) { (void)slot; (void)pa; }

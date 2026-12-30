@@ -129,6 +129,7 @@ extern void q706f_software_aes_probe(void);
 extern void native_keystore_probe(void);
 extern void q706f_ethernet_probe(void);
 extern void pipa_usb_host_probe(void);
+extern void native_gpu_probe(void);
 
 bool native_legacy_prepare_scanout(void) {
     native_legacy_prepare_calls = native_legacy_prepare_calls + 1;
@@ -390,7 +391,10 @@ void native_legacy_display_late_probe(void) {
     // 4. Bring up SM8250 USB-C Host (DWC3 xHCI -> AppleUSBXHCI) for keyboard/mouse/hubs (opt-out: pipa-usb=0).
     pipa_usb_host_probe();
 
-    // 5. Bring up 2560x1600 GopFramebuffer (IOMobileFramebufferLegacy).
+    // 5. Bring up Adreno 650 GPU + AGXAccelerator (enabled when pipa-gpu=<1..12> is passed).
+    native_gpu_probe();
+
+    // 6. Bring up 2560x1600 GopFramebuffer (IOMobileFramebufferLegacy).
     IOService *display = pendingLegacyDisplay;
     if (!display) return;
     pendingLegacyDisplay = nullptr;
@@ -496,6 +500,26 @@ void native_legacy_display_late_probe(void) {
                             thread_deallocate(dt);
                         } else {
                             display->release();
+                        }
+                        {
+                            unsigned gpu = 0;
+                            PE_parse_boot_argn("fb-gpu", &gpu, sizeof(gpu));
+                            if (!gpu) PE_parse_boot_argn("sheng-fb-gpu", &gpu, sizeof(gpu));
+                            if (gpu == 1) {
+                                IOService *handoff = native_gop_presenter_create();
+                                IOService *home = IOService::getResourceService();
+                                bool handoffAttached = false;
+                                if (handoff && home) native_gop_presenter_set_source(handoff, nub);
+                                if (handoff && home && handoff->init() &&
+                                    (handoffAttached = handoff->attach(home)) && handoff->start(home)) {
+                                    gpuHandoffPresenter = handoff;
+                                    IOLog("Q706fDisplayProbe: fb-gpu=1 NativeGOPPresenter attached\n");
+                                } else {
+                                    if (handoffAttached) handoff->detach(home);
+                                    OSSafeReleaseNULL(handoff);
+                                    IOLog("Q706fDisplayProbe: fb-gpu=1 NativeGOPPresenter attach FAILED\n");
+                                }
+                            }
                         }
                         finishUnitScalePolicy(true);
                         OSSafeReleaseNULL(displayTreeParent);

@@ -553,6 +553,7 @@ def patch_macos27_series(device_dir: Path) -> None:
     for name in (
         "10-arm64e-iokit-kactive-ptmf.patch",
         "11-iodmacommand-dma-noncoherent.patch",
+        "12-gpu-addon-verify-recreate.patch",
     ):
         if (series.parent / name).is_file() and name not in lines:
             lines.append(name)

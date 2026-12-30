@@ -25,10 +25,12 @@ CONFIG_XNU_SW_PAC=y
 CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
 CONFIG_XNU_ARMVIRT_PLATFORM=n
 
-# Stage-2 Graphical Desktop bring-up: GopFramebuffer + AppleKeyStoreState + SoftwareAES + en0 + USB Host
+# Stage-3 Graphical Desktop + Adreno 650 Metal GPU bring-up:
+# GopFramebuffer + AppleKeyStoreState + SoftwareAES + en0 + USB Host + Adreno650 + AGXAccelerator
 CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y
 CONFIG_XNU_NATIVE_MOBILE_DISPLAY=n
-CONFIG_XNU_NATIVE_ADRENO=n
+CONFIG_XNU_NATIVE_ADRENO=y
+CONFIG_XNU_NATIVE_ADRENO_ARCHIVE="{tree}/build/adreno650/libAdreno650.a"
 
 # Storage & APFS owner root / cryptex chain (dual-boot patch selects GPT partition "macos" before "userdata")
 CONFIG_XNU_SOURCE_STORAGE=y

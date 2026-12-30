@@ -1,4 +1,4 @@
-name: Build TB-Q706F macOS 27.3 Stage-2 (Desktop + USB Host + ESP)
+name: Build TB-Q706F macOS 27.3 Stage-3 (Adreno 650 Metal GPU + Desktop + ESP)
 
 on:
   workflow_dispatch:
@@ -13,7 +13,7 @@ on:
           - macos-15
           - macos-15-intel
       enable_swpac_tier1:
-        description: "Run Tier 1 static ARM64e PAC/LRCPC/PSTATE rewriter on kernel.macho"
+        description: "Run Tier 1 static ARM64e PAC/LRCPC/PSTATE rewriter on kernel.macho & NativeAdrenoMetal"
         required: false
         default: true
         type: boolean
@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build TB-Q706F macOS 27.3 SW-PAC Kernel + 4K ESP
+    name: Build TB-Q706F macOS 27.3 Stage-3 (Adreno 650 + NativeMetal V2 + 4K ESP)
     runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 360
     env:
@@ -43,6 +43,9 @@ jobs:
       OS_FLAG: macos-27
       OS_PROFILE: macos-27.3-26C5035r
       DEFCONFIG: q706f_macos27_defconfig
+      UNIXNU_PAGE_SIZE: "4096"
+      UNIXNU_GPU_BACKEND: "native"
+      GPU_BACKEND: "native"
 
     steps:
       - name: Checkout Q706F device overlay repository
@@ -59,24 +62,13 @@ jobs:
           path: device
           persist-credentials: false
 
-      - name: Overlay Q706F board.toml, defconfig, dts, Stage-2 drivers & apply patches
-        shell: bash
-        run: |
-          set -euo pipefail
-          cp -f q706f-overlay/board.toml device/board.toml
-          cp -f q706f-overlay/configs/q706f_macos27_defconfig device/configs/q706f_macos27_defconfig
-          cp -f q706f-overlay/dts/q706f.dts device/dts/q706f.dts
-          rm -rf device/package/display27
-          cp -R q706f-overlay/package/display27 device/package/display27
-          cp -f q706f-overlay/scripts/build-q706f-display-27.py device/scripts/build-q706f-display-27.py
-          cp -f q706f-overlay/scripts/patch-xhci-single-ir.py device/scripts/patch-xhci-single-ir.py
-          cp -f q706f-overlay/patches/xnu-12377/*.patch device/patches/xnu-12377/
-          mkdir -p device/.cache
-          git clone --depth 1 --branch IONetworkingFamily-188 \
-            https://github.com/apple-oss-distributions/IONetworkingFamily.git \
-            device/.cache/IONetworkingFamily-188
-          echo "Q706F_IONETWORKING_FAMILY=${{ github.workspace }}/device/.cache/IONetworkingFamily-188" >> "$GITHUB_ENV"
-          python3 q706f-overlay/patches/apply_q706f_macos_part_patch.py --device device
+      - name: Checkout UniXNU/NativeMetal (pinned commit for A650 patch)
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/NativeMetal
+          ref: 9a01f212d686912724da5e1ec4c2145da3fc2e72
+          path: NativeMetal
+          persist-credentials: false
 
       - name: Checkout upstream UniXNU core
         uses: actions/checkout@v4
@@ -86,6 +78,101 @@ jobs:
           path: unixnu
           submodules: recursive
           persist-credentials: false
+
+      - name: Overlay Q706F Stage-3 sources, Adreno 650 drivers, firmware blobs & patches
+        shell: bash
+        env:
+          Q706F_A650_GMU_GZ_B64: ${{ secrets.Q706F_A650_GMU_GZ_B64 }}
+          Q706F_A650_ZAP_B64: ${{ secrets.Q706F_A650_ZAP_B64 }}
+        run: |
+          set -euo pipefail
+          cp -f q706f-overlay/board.toml device/board.toml
+          cp -f q706f-overlay/configs/q706f_macos27_defconfig device/configs/q706f_macos27_defconfig
+          cp -f q706f-overlay/dts/q706f.dts device/dts/q706f.dts
+          rm -rf device/package/display27
+          cp -R q706f-overlay/package/display27 device/package/display27
+          cp -f q706f-overlay/scripts/build-q706f-adreno650.py device/scripts/build-q706f-adreno650.py
+          cp -f q706f-overlay/scripts/build-q706f-display-27.py device/scripts/build-q706f-display-27.py
+          cp -f q706f-overlay/scripts/patch-xhci-single-ir.py device/scripts/patch-xhci-single-ir.py
+          cp -f q706f-overlay/patches/adreno650-pipa-local.patch device/patches/adreno650-pipa-local.patch
+          cp -f q706f-overlay/patches/xnu-12377/*.patch device/patches/xnu-12377/
+
+          mkdir -p device/.cache/firmware/gpu device/.cache/firmware/linux-firmware device/drivers device/kits
+
+          # 1. IONetworkingFamily-188 headers for built-in en0
+          git clone --depth 1 --branch IONetworkingFamily-188 \
+            https://github.com/apple-oss-distributions/IONetworkingFamily.git \
+            device/.cache/IONetworkingFamily-188
+
+          # 2. xVanTuring/Adreno650 @ 01db67e0620fe0e70ab8cbce533cbdb1369f5922 (matches adreno650-pipa-local.patch)
+          git init -q device/drivers/Adreno650
+          git -C device/drivers/Adreno650 fetch --depth 1 https://github.com/xVanTuring/Adreno650.git 01db67e0620fe0e70ab8cbce533cbdb1369f5922
+          git -C device/drivers/Adreno650 checkout --detach FETCH_HEAD
+
+          # 3. xVanTuring/ArmSmmu4K (pipa 4K branch)
+          git clone --depth 1 --branch pipa https://github.com/xVanTuring/ArmSmmu4K.git device/kits/ArmSmmu4K
+
+          # 4. Decode TB-Q706F proprietary GMU & signed ZAP firmware from GitHub Secrets, fetch open-source SQE (>= 0x095)
+          test -n "$Q706F_A650_GMU_GZ_B64" || { echo "Missing secret Q706F_A650_GMU_GZ_B64" >&2; exit 1; }
+          test -n "$Q706F_A650_ZAP_B64" || { echo "Missing secret Q706F_A650_ZAP_B64" >&2; exit 1; }
+          printf '%s' "$Q706F_A650_GMU_GZ_B64" | base64 -d | gzip -dc > device/.cache/firmware/gpu/a650_gmu.bin
+          printf '%s' "$Q706F_A650_ZAP_B64" | base64 -d > device/.cache/firmware/gpu/a650_zap.elf
+          curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/a650_sqe.fw" \
+            -o device/.cache/firmware/linux-firmware/a650_sqe.fw
+
+          python3 - <<'PY'
+          import hashlib
+          from pathlib import Path
+          gmu = Path("device/.cache/firmware/gpu/a650_gmu.bin").read_bytes()
+          zap = Path("device/.cache/firmware/gpu/a650_zap.elf").read_bytes()
+          sqe = Path("device/.cache/firmware/linux-firmware/a650_sqe.fw").read_bytes()
+          assert len(gmu) >= 16 and len(gmu) % 4 == 0, f"Invalid GMU blob size {len(gmu)}"
+          assert len(zap) >= 52 and zap[:5] == b"\x7fELF\x01", "Invalid ZAP ELF32"
+          sqe_ver = int.from_bytes(sqe[4:8], "little") & 0xFFF
+          assert sqe_ver >= 0x095, f"SQE version {sqe_ver:#x} < 0x095"
+          print(f"[OK] Firmware staged: GMU={len(gmu)}B sha256={hashlib.sha256(gmu).hexdigest()[:12]} "
+                f"ZAP={len(zap)}B ELF32 sha256={hashlib.sha256(zap).hexdigest()[:12]} "
+                f"SQE={len(sqe)}B ver=0x{sqe_ver:03x}")
+          PY
+
+          echo "Q706F_IONETWORKING_FAMILY=${{ github.workspace }}/device/.cache/IONetworkingFamily-188" >> "$GITHUB_ENV"
+          echo "Q706F_GMU_FIRMWARE=${{ github.workspace }}/device/.cache/firmware/gpu/a650_gmu.bin" >> "$GITHUB_ENV"
+          echo "Q706F_SQE_FIRMWARE=${{ github.workspace }}/device/.cache/firmware/linux-firmware/a650_sqe.fw" >> "$GITHUB_ENV"
+          echo "Q706F_ZAP_FIRMWARE=${{ github.workspace }}/device/.cache/firmware/gpu/a650_zap.elf" >> "$GITHUB_ENV"
+          echo "NATIVE_METAL_DIR=${{ github.workspace }}/NativeMetal" >> "$GITHUB_ENV"
+          echo "UNIXNU_NATIVEMETAL_DIR=${{ github.workspace }}/NativeMetal" >> "$GITHUB_ENV"
+
+          # 5. Patch NativeMetal for Adreno 650 (chip_id 0x06050002)
+          git -C NativeMetal apply --check "$PWD/q706f-overlay/patches/nativemetal/0001-a650-pipa-support.patch"
+          git -C NativeMetal apply "$PWD/q706f-overlay/patches/nativemetal/0001-a650-pipa-support.patch"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("NativeMetal/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm")
+          s = p.read_text(encoding="utf-8")
+          shim = '''#if !defined(MAC_OS_VERSION_26_0) || (MAC_OS_X_VERSION_MAX_ALLOWED < MAC_OS_VERSION_26_0)
+          #ifndef Q706F_MTL26_COMPAT_SHIM
+          #define Q706F_MTL26_COMPAT_SHIM 1
+          typedef NS_ENUM(NSInteger, MTLBufferSparseTier) { MTLBufferSparseTierNone = 0 };
+          typedef NS_ENUM(NSInteger, MTLTextureSparseTier) { MTLTextureSparseTierNone = 0 };
+          #endif
+          #endif
+          '''
+          needle = "@interface NMV2FunctionReflection : MTLFunctionReflection"
+          if needle in s:
+              s = s.replace(needle, shim + "\n@interface NMV2FunctionReflection : NSObject", 1)
+          else:
+              s = shim + "\n" + s
+          p.write_text(s, encoding="utf-8")
+          print("[OK] Patched NativeMetal for Adreno 650 + SDK compat shim")
+          PY
+
+          # 6. Hook Tier-1 SW-PAC rewrite + Adreno 650 --chip 0x06050002 precompile into build-native-metal-plugin.py
+          python3 q706f-overlay/scripts/patch_nativemetal_builder.py \
+            --builder unixnu/scripts/build-native-metal-plugin.py \
+            --rewriter "${{ github.workspace }}/device/scripts/rewrite-arm64e-pac.py"
+
+          # 7. Apply Q706F dual-boot GPT & arm64e kernel patches
+          python3 q706f-overlay/patches/apply_q706f_macos_part_patch.py --device device
 
       - name: Select Xcode 26 (or newest installed)
         shell: bash
@@ -106,24 +193,37 @@ jobs:
           DEVELOPER_DIR="$xcode" xcodebuild -version
           DEVELOPER_DIR="$xcode" xcrun --sdk iphoneos --show-sdk-version
 
-      - name: Install host build tools
+      - name: Install host build tools (LLVM, Meson, Bison, Rust + rust-src, ipsw)
         run: |
           set -euo pipefail
-          brew install --force-bottle llvm lld cmake ninja dtc mtools dosfstools zstd
+          brew install --force-bottle llvm lld cmake ninja meson pkg-config bison flex glslang spirv-tools dtc mtools dosfstools zstd
           if ! command -v unifdef >/dev/null; then
             brew install --force-bottle unifdef || brew install unifdef
             echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
           fi
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix dosfstools)/sbin" >> "$GITHUB_PATH"
+
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup toolchain install stable --profile minimal --component rust-src
+          rustup default stable
+          rustc --version
+          cargo --version
+
           mkdir -p "$RUNNER_TEMP/bin"
           curl -fsSL "https://github.com/blacktop/ipsw/releases/download/v3.1.764/ipsw_3.1.764_macOS_universal.tar.gz" \
             | tar -xz -C "$RUNNER_TEMP/bin" ipsw
           chmod +x "$RUNNER_TEMP/bin/ipsw"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix dosfstools)/sbin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/bin/ipsw" version
           df -h "$GITHUB_WORKSPACE"
 
-      - name: Configure, fetch sources & IPSW, and validate TB-Q706F macOS 27.3 target
+      - name: Configure, fetch sources & IPSW, and validate TB-Q706F macOS 27.3 Stage-3 target
         id: prep
         working-directory: unixnu
         run: |
@@ -139,12 +239,12 @@ jobs:
           assert st["configuration"] == "q706f_macos27_defconfig"
           ud = st["board"]["userdata"]
           assert ud["first_lba"] == 40482560 and ud["last_lba"] == 61933311
-          print(f"[OK] Validated Q706F macOS 27.3 config: {len(st['patch_order'])} patches, macos LBA={ud['first_lba']}..{ud['last_lba']}")
+          print(f"[OK] Validated Q706F Stage-3 macOS 27.3 config: {len(st['patch_order'])} patches, macos LBA={ud['first_lba']}..{ud['last_lba']}")
           PY
           ./unixnu fetch -D "${{ github.workspace }}/device" --os "$OS_FLAG"
           ./unixnu ipsw fetch -D "${{ github.workspace }}/device" --os "$OS_FLAG"
 
-      - name: Build runtime (Data seed + trustcache) & xnu-12377 SW-PAC kernel
+      - name: Build runtime (Data seed + NativeAdrenoMetalV2 GPU addon + trustcache) & xnu-12377 SW-PAC kernel
         id: kernel
         working-directory: unixnu
         run: |
@@ -180,7 +280,7 @@ jobs:
             --unique-chip-id "$CHIP_ID" 2>&1 | tee "$RUNNER_TEMP/payload.log"
 
           WORK_DIR="out/q706f/macos-27.3-26C5035r/q706f_macos27"
-          STAGE="$RUNNER_TEMP/q706f-stage2-out"
+          STAGE="$RUNNER_TEMP/q706f-stage3-out"
           mkdir -p "$STAGE/logs"
 
           python3 "${{ github.workspace }}/q706f-overlay/scripts/pack_q706f_esp.py" \
@@ -195,19 +295,21 @@ jobs:
           cp -f "$WORK_DIR/runtime/inputs.json" "$STAGE/logs/runtime-inputs.json" || true
           cp -f "$WORK_DIR/payload/payload.json" "$STAGE/logs/payload.json" || true
           cp -f "$WORK_DIR/kernel/kernel.json" "$STAGE/logs/kernel.json" || true
+          cp -f "$WORK_DIR/tree/build/native-metal-plugin-macos27/bundle-receipt.json" "$STAGE/logs/bundle-receipt.json" 2>/dev/null || true
           cp -f "$RUNNER_TEMP"/*.log "$RUNNER_TEMP"/*.json "$STAGE/logs/" 2>/dev/null || true
+          ls -lh "$WORK_DIR/runtime/" "$WORK_DIR/payload/" || true
           (cd "$STAGE" && shasum -a 256 esp.img.zst kernel.macho data.dbr > SHA256SUMS.txt 2>/dev/null || shasum -a 256 esp.img.zst kernel.macho > SHA256SUMS.txt)
           ls -lh "$STAGE"
 
-      - name: Upload Q706F Stage-2 ESP, kernel, Data seed & logs
+      - name: Upload Q706F Stage-3 ESP, kernel, Data seed & logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: q706f-macos27-stage2-${{ github.run_id }}
+          name: q706f-macos27-stage3-${{ github.run_id }}
           if-no-files-found: warn
           retention-days: 14
           path: |
-            ${{ runner.temp }}/q706f-stage2-out
+            ${{ runner.temp }}/q706f-stage3-out
             ${{ runner.temp }}/*.log
             ${{ runner.temp }}/*.json
             unixnu/out/q706f/**/logs/*.log

@@ -44,6 +44,10 @@ include = [
   "GopFramebuffer",
   "AppleKeyStoreState",
   "SoftwareAES",
+  "AdrenoPM4",
+  "AdrenoFirmware",
+  "ArmSmmu4K",
+  "AirNir",
   "XnuPrelink",
   "DarwinBoot",
 ]
@@ -109,6 +113,7 @@ archives = [
   "build-libpthread-kernel.py",
   "build-j716f-swpac.py",
   "build-j716f-storage-active.py",
+  "build-q706f-adreno650.py",
   "build-q706f-display-27.py",
 ]
 
@@ -154,7 +159,6 @@ kernel_args = [
   "offline-legacy-register=1",
   "offline-legacy-phase=4",
   "offline-legacy-gop=1",
-  "offline-legacy-cpu-present=1",
   "offline-legacy-unit-scale=2",
   "offline-legacy-pm=1",
   "offline-legacy-validate=1",
@@ -162,12 +166,17 @@ kernel_args = [
   "offline-legacy-retire=1",
   "fb-half=2",
   "ca-fb-8bit=1",
+  "ca-triple-buffer=1",
+  "ca-free-wakeup=1",
   "offline-key-events=1",
   "aks=1",
   "aks-sls=3",
   "aks-data-identity=2",
   "aks-keybag=1",
   "pipa-usb=5",
+  "pipa-gpu=12",
+  "gpu-addon=1",
+  "fb-gpu=1",
   "smp=1",
   "armcpu-self-ipi=1",
   "armcpu-spi-ipi=1",
@@ -203,7 +212,8 @@ unique_chip_id = "required"
 tool = "scripts/build-boot-runtime.py"
 target = "macos27"
 build = "26C5035r"
-gpu_addon = false
+gpu_addon = true
+gpu_backend = "native"
 trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
 data_seed_tool = "scripts/make-macos-data-seed.py"
 skip_setup = false
