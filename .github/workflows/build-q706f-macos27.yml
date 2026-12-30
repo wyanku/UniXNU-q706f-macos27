@@ -1,0 +1,191 @@
+name: Build TB-Q706F macOS 27.3 Stage-1 (Kernel + ESP)
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner (macos-26 Apple Silicon recommended for Xcode 26 + fast builds)"
+        required: true
+        default: macos-26
+        type: choice
+        options:
+          - macos-26
+          - macos-15
+          - macos-15-intel
+      enable_swpac_tier1:
+        description: "Run Tier 1 static ARM64e PAC/LRCPC/PSTATE rewriter on kernel.macho"
+        required: false
+        default: true
+        type: boolean
+      unique_chip_id:
+        description: "16-hex unique chip ID for ADT (defaults to deterministic Q706F ID)"
+        required: false
+        default: "0000000079b25c1c"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: q706f-macos27-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build TB-Q706F macOS 27.3 SW-PAC Kernel + 4K ESP
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+    timeout-minutes: 360
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HOMEBREW_NO_ENV_HINTS: 1
+      GITHUB_TOKEN: ${{ github.token }}
+      OS_FLAG: macos-27
+      OS_PROFILE: macos-27.3-26C5035r
+      DEFCONFIG: q706f_macos27_defconfig
+
+    steps:
+      - name: Checkout Q706F device overlay repository
+        uses: actions/checkout@v4
+        with:
+          path: q706f-overlay
+          persist-credentials: false
+
+      - name: Checkout Denis0x00/UniXNU-j716f base (SM8250 SW-PAC & R41 UFS)
+        uses: actions/checkout@v4
+        with:
+          repository: Denis0x00/UniXNU-j716f
+          ref: main
+          path: device
+          persist-credentials: false
+
+      - name: Overlay Q706F board.toml, defconfig, dts & apply dual-boot 'macos' partition patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp -f q706f-overlay/board.toml device/board.toml
+          cp -f q706f-overlay/configs/q706f_macos27_defconfig device/configs/q706f_macos27_defconfig
+          cp -f q706f-overlay/dts/q706f.dts device/dts/q706f.dts
+          python3 q706f-overlay/patches/apply_q706f_macos_part_patch.py --device device
+
+      - name: Checkout upstream UniXNU core
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: main
+          path: unixnu
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Select Xcode 26 (or newest installed)
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Host: $(sw_vers -productVersion) $(uname -m)"
+          xcode=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            xcode="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            latest="$(ls -d /Applications/Xcode_26.*.app /Applications/Xcode_*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [ -n "$latest" ] && [ -d "$latest/Contents/Developer" ]; then
+              xcode="$latest/Contents/Developer"
+            fi
+          fi
+          [ -n "$xcode" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$xcode" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode" xcodebuild -version
+          DEVELOPER_DIR="$xcode" xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install host build tools
+        run: |
+          brew install llvm lld cmake ninja dtc mtools dosfstools zstd
+          if ! command -v unifdef >/dev/null; then
+            brew install unifdef
+            echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
+          fi
+          echo "$(brew --prefix dosfstools)/sbin" >> "$GITHUB_PATH"
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Configure, fetch sources & IPSW, and validate TB-Q706F macOS 27.3 target
+        id: prep
+        working-directory: unixnu
+        run: |
+          set -euo pipefail
+          ./unixnu defconfig "$DEFCONFIG" -D "${{ github.workspace }}/device" --os "$OS_FLAG"
+          ./unixnu status --json -D "${{ github.workspace }}/device" --os "$OS_FLAG" > "$RUNNER_TEMP/status.json"
+          python3 - "$RUNNER_TEMP/status.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          st = json.loads(Path(sys.argv[1]).read_text())
+          assert Path(st["profiles"]["arch"]).name == "arm64e"
+          assert Path(st["profiles"]["os"]).name == "macos-27.3-26C5035r"
+          assert st["configuration"] == "q706f_macos27_defconfig"
+          ud = st["board"]["userdata"]
+          assert ud["first_lba"] == 40482560 and ud["last_lba"] == 61933311
+          print(f"[OK] Validated Q706F macOS 27.3 config: {len(st['patch_order'])} patches, macos LBA={ud['first_lba']}..{ud['last_lba']}")
+          PY
+          ./unixnu fetch -D "${{ github.workspace }}/device" --os "$OS_FLAG"
+          ./unixnu ipsw fetch -D "${{ github.workspace }}/device" --os "$OS_FLAG"
+
+      - name: Build xnu-12377 SW-PAC kernel + APFS Data seed (--init-data)
+        id: kernel
+        working-directory: unixnu
+        run: |
+          set -euo pipefail
+          ./unixnu build kernel --init-data -D "${{ github.workspace }}/device" --os "$OS_FLAG" 2>&1 | tee "$RUNNER_TEMP/kernel.log"
+          exit "${PIPESTATUS[0]}"
+
+      - name: Run Tier 1 static ARM64e PAC/LRCPC/PSTATE rewriter
+        id: swpac_tier1
+        if: inputs.enable_swpac_tier1 == true
+        run: |
+          set -euo pipefail
+          K="unixnu/out/q706f/macos-27.3-26C5035r/q706f_macos27/kernel/kernel.macho"
+          test -f "$K"
+          python3 device/scripts/rewrite-arm64e-pac.py \
+            "$K" \
+            --output "${K}.swpac" \
+            --allow-arm64 --verify --stats --json | tee "$RUNNER_TEMP/swpac-tier1.json"
+          mv "${K}.swpac" "$K"
+
+      - name: Build payload & pack 512 MiB 4K-sector FAT32 esp.img
+        id: payload
+        working-directory: unixnu
+        run: |
+          set -euo pipefail
+          CHIP_ID="${{ inputs.unique_chip_id || '0000000079b25c1c' }}"
+          ./unixnu build payload -D "${{ github.workspace }}/device" --os "$OS_FLAG" \
+            --unique-chip-id "$CHIP_ID" 2>&1 | tee "$RUNNER_TEMP/payload.log"
+
+          WORK_DIR="out/q706f/macos-27.3-26C5035r/q706f_macos27"
+          STAGE="$RUNNER_TEMP/q706f-stage1-out"
+          mkdir -p "$STAGE/logs"
+
+          python3 "${{ github.workspace }}/q706f-overlay/scripts/pack_q706f_esp.py" \
+            --payload "$WORK_DIR/payload/payload.img" \
+            --out "$STAGE/esp.img"
+
+          zstd -T0 -9 "$STAGE/esp.img" -o "$STAGE/esp.img.zst"
+          rm -f "$STAGE/esp.img"
+
+          cp -f "$WORK_DIR/kernel/kernel.macho" "$STAGE/kernel.macho"
+          cp -f "$WORK_DIR/runtime/data.dbr" "$STAGE/data.dbr" || true
+          cp -f "$WORK_DIR/runtime/inputs.json" "$STAGE/logs/runtime-inputs.json" || true
+          cp -f "$WORK_DIR/payload/payload.json" "$STAGE/logs/payload.json" || true
+          cp -f "$WORK_DIR/kernel/kernel.json" "$STAGE/logs/kernel.json" || true
+          cp -f "$RUNNER_TEMP"/*.log "$RUNNER_TEMP"/*.json "$STAGE/logs/" 2>/dev/null || true
+          (cd "$STAGE" && shasum -a 256 esp.img.zst kernel.macho data.dbr > SHA256SUMS.txt 2>/dev/null || shasum -a 256 esp.img.zst kernel.macho > SHA256SUMS.txt)
+          ls -lh "$STAGE"
+
+      - name: Upload Q706F Stage-1 ESP, kernel, Data seed & logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: q706f-macos27-stage1-${{ github.run_id }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            ${{ runner.temp }}/q706f-stage1-out
+            ${{ runner.temp }}/*.log
+            ${{ runner.temp }}/*.json
+            unixnu/out/q706f/**/logs/*.log

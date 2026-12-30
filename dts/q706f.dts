@@ -1,0 +1,49 @@
+/dts-v1/;
+/include/ "sm8250.dtsi"
+
+/ {
+    model = "Lenovo Tab P12 Pro / Xiaoxin Pad Pro 12.6 (TB-Q706F)";
+    compatible = "lenovo,q706f", "qcom,sm8250";
+
+    // QCA6390 wireless ADT nodes (identical silicon family to TB-J716F & pipa)
+    wlan {
+        compatible = "qcom,qca6390";
+        unixnu,adt-name = "wlan";
+        status = "okay";
+    };
+
+    bluetooth {
+        device_type = "bluetooth";
+        compatible = "qcom,qca6390-bt";
+        unixnu,adt-name = "bluetooth";
+        transport-encoding = <1>;
+        transport-speed = <3200000>;
+        status = "okay";
+    };
+
+    // Low DRAM bank kept disabled for single-contiguous-range ADT converter.
+    memory@80000000 {
+        device_type = "memory";
+        reg = <0x0 0x80000000 0x0 0x3cc00000>;
+        status = "disabled";
+    };
+
+    // Conservative initial high bank (5 GiB, matching initial uefi-q706f High RAM ceiling 0x1F8000000).
+    // TB-Q706F is an 8 GiB LPDDR5 tablet; expand after inspecting live ABL /memory node via UEFI diagnostics.
+    memory@c0000000 {
+        device_type = "memory";
+        reg = <0x0 0xc0000000 0x1 0x40000000>;
+        status = "okay";
+    };
+
+    reserved-memory {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        boot_log: boot-log@b0000000 {
+            reg = <0x0 0xb0000000 0x0 0x00080000>;
+            no-map;
+        };
+    };
+};

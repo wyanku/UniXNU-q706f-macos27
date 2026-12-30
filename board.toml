@@ -1,0 +1,211 @@
+# Board description of Lenovo Tab P12 Pro / Xiaoxin Pad Pro 12.6 (TB-Q706F, SM8250-AC)
+# Format 2 board definition for UniXNU.
+#
+# Hardware verified from stock ROW Android 13 DTB/DTBO + LUN 0 GPT:
+#   - SoC: SM8250-AC (Qualcomm Kona v2.1, Kryo 585, ARMv8.2-A, no hardware FEAT_PAuth -> SW-PAC)
+#   - RAM: 8 GiB LPDDR5 (conservative UEFI High RAM window 0xD0000000..0x1F8000000 for initial bring-up)
+#   - Panel: 2560x1600 Samsung 120Hz AMOLED, inherited cont_splash_region @ 0x9C000000 (size 0x2300000 + dfps 0x100000)
+#   - PIL Reserved: 0x86200000..0x90D00000 (cdsp_secure_heap @ 0x8C700000 size 0x4600000 -> +8 MiB vs TB-J716F)
+#   - Keys: PM8150 PON_RT_STS (Power + VolDown) + PM8150 GPIO6 (VolUp) — identical to TB-J716F
+#   - Touch: Goodix GT9966 (goodix-berlin@0, SPI, reset GPIO 30, irq GPIO 31, avdd-en GPIO 130)
+#   - Wireless: QCA6390 Wi-Fi 6 + Bluetooth 5.2 (same family as TB-J716F / Xiaomi Pad 6 pipa)
+#   - Storage: UFS 3.1 (0x1d84000, 4096-byte sectors). Dual-boot layout splits LUN 0 into:
+#       #18 userdata (145 GiB, HyperOS 2.0 Slot B)
+#       #19 esp      (512 MiB FAT32, LBA 40351488..40482559, UEFI/UniXNU ESP)
+#       #20 macos    (81.83 GiB, LBA 40482560..61933311, SHNGROOT target for UniXNU macOS 27.3)
+
+schema_version = 2
+
+[board]
+example = false
+name = "q706f"
+kit = "q706f"
+soc = "SM8250"
+soc_source = "sm8250"
+os_profile = "macos-27.3-26C5035r"
+description = "Lenovo Tab P12 Pro / Xiaoxin Pad Pro 12.6 (TB-Q706F, SM8250-AC) Dual-Boot macOS 27.3"
+
+[package]
+unixnu = "../UniXNU"
+boot_partition_bytes = 100663296
+
+[package.defconfig]
+"macos-27.3-26C5035r" = "q706f_macos27_defconfig"
+
+[device_tree]
+source = "device:dts/q706f.dts"
+include_dirs = ["soc:dts"]
+
+[components]
+include = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "RamBlock",
+  "XnuPrelink",
+  "DarwinBoot",
+]
+
+[firmware]
+# Built from local uefi-q706f (derived from Denis0x00/uefi-j716f with Q706F PIL/Low RAM 0 map & SMBIOS)
+config = "q706f"
+dsc = "Platforms/Lenovo/j716fPkg/j716f.dsc"
+fd = "Build/j716fPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+submodules = ["Common/Mu", "Common/Mu_OEM_Sample"]
+packages = [
+  "{uefi}",
+  "{uefi}/Platforms/Lenovo",
+  "{uefi}/Common/Mu",
+  "{uefi}/Common/Mu_OEM_Sample",
+  "{edk2}",
+  "{uefi}/Silicon/Qualcomm",
+  "{uefi}/Silicon/Silicium",
+  "{tree}/package",
+  "{tree}/drivers/DarwinBoot",
+]
+
+[firmware.defines]
+DEVICE_MODEL = "q706f"
+ENABLE_SECUREBOOT = 0
+
+[bootimg]
+# Merged stock boot_dtb_0.dtb + dtbo_14.dtb (P12Pro PVT2 WIFI), pre-generated in 07_unixnu_macos/out_uefi/q706f.dtb
+dtb = "out_uefi/q706f.dtb"
+max_image_bytes = 100663296
+
+[bootimg.image]
+# Lenovo Q706F & J716F ABL both reliably boot Header v0 with DTB appended to Image.gz
+header_version = 0
+pagesize = 4096
+
+[userdata]
+# Dual-boot target: live LUN 0 GPT partition #20 ("macos"), exact geometry from 06_dualboot_gpt/generated_gpt/gpt_meta.json
+# 21,450,752 x 4096B = 87,862,280,192 B (81.828125 GiB)
+first_lba = 40482560
+last_lba = 61933311
+lba_bytes = 4096
+
+[kernel]
+defconfig = "q706f_macos27_defconfig"
+config_fragments = [
+  "arch:configs/common.config",
+  "soc:configs/sm8250.config",
+  "os:configs/macos.config",
+]
+patch_series = [
+  "arch:patches/xnu/series",
+  "soc:patches/xnu-12377/series",
+  "os:patches/xnu/series",
+  "device:patches/xnu-12377/macos27-series",
+  "device:patches/xnu-12377/j716f-27-storage-series",
+]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "build-libpthread-kernel.py",
+  "build-j716f-swpac.py",
+  "build-j716f-storage-active.py",
+]
+
+[kernel.embedded_components]
+RamBlock = "build-j716f-storage-active.py"
+
+[payload]
+volume = "Q706FESP"
+size_mib = 224
+loader = "firmware"
+timeout = 5
+boot_menu_theme = "oc-like"
+tools = true
+panic_screen = false
+title = "TB-Q706F macOS 27.3 (26C5035r, SW-PAC)"
+# SM8250 counter runs at 19.2 MHz; timebase-hz=24000000 + timebase-user=1 scales by exact 5/4.
+# Start with conservative bring-up args (no unverified pipa-specific touch/backlight flags yet).
+kernel_args = [
+  "-v",
+  "serial=3",
+  "debug=0x14e",
+  "kt_fixed_zones=120",
+  "-no_slto_panic",
+  "use_contiguous_hint=1",
+  "apfs-boot-shim=1",
+  "acm_fastsim=1",
+  "timebase-hz=24000000",
+  "timebase-user=1",
+  "sw-pac=canonical",
+  "sw-pac-rewrite=1",
+  "sw-pac-cs-relax=1",
+  "cs-lazy=1",
+  "arm64_maxoffset=0x7ffe000000",
+  "boot-payload-release=1",
+  "armcpu-edge=1",
+  "native-ufs-root=1",
+  "native-ufs-root-noverify=1",
+  "offline-mobile-graphics-load=1",
+  "offline-legacy-register=1",
+  "offline-legacy-phase=4",
+  "offline-legacy-gop=1",
+  "offline-legacy-unit-scale=2",
+  "offline-legacy-pm=1",
+  "offline-legacy-validate=1",
+  "offline-legacy-transfer=1",
+  "offline-legacy-retire=1",
+  "aks=1",
+  "aks-sls=3",
+  "aks-data-identity=2",
+  "aks-keybag=1",
+  "smp=1",
+  "armcpu-self-ipi=1",
+  "armcpu-spi-ipi=1",
+  "lite=2",
+  "disable-watchdogd=1",
+  "wdt=-1",
+  "ci-mps=0",
+]
+
+[payload.install]
+title = "Initialize macOS Data and boot"
+confirm = "Erase macOS Data on the 'macos' partition and initialize from seed?"
+confirm_titles = ["Initialize Data and boot"]
+confirm_args = ["data-reset=1"]
+
+[payload.adt]
+chip_id = "6050"
+owned_memory_size = "0x120000000"
+owned_memory_excluded_ranges = 64
+owned_memory_outside_ranges = 64
+loader_inputs = true
+root_match_volume_uuid = "84581E99-85BE-4957-AC53-2947E887B3E4"
+cpu_regs = "0,0x100,0x200,0x300,0x400,0x500,0x600,0x700"
+psci_method = "smc"
+macos_identity = true
+unique_chip_id = "required"
+
+[payload.runtime]
+tool = "scripts/build-boot-runtime.py"
+target = "macos27"
+build = "26C5035r"
+gpu_addon = false
+trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
+data_seed_tool = "scripts/make-macos-data-seed.py"
+skip_setup = false
+# Sized for 81.83 GiB 'macos' dual-boot partition: OS (~10.9 GiB) + SystemOS (~2.4 GiB) + 60 GiB Data + 1 GiB log = ~74.5 GiB
+data_gib = 60
+boot_shims = true
+
+[adt.chosen.u32]
+kernel-ctrr-to-be-enabled = 0
+
+[adt.defaults.u32]
+sleep-disabled = 1
+vmm-present = 1
+"kern.maxvnodes" = 49152
+
+[adt.product.string]
+model = "lenovo,q706f"
+artwork-display-gamut = "sRGB"
+
+[adt.product.u32]
+"artwork-device-subtype" = 0
+"has-round-cornered-mac-display" = 0
