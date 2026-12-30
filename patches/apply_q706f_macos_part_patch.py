@@ -283,6 +283,10 @@ def patch_r41_entry_arm64e(device_dir: Path) -> None:
     old_decl = "extern void j716f_rtc_on_store_ready(void) __attribute__((weak_import));"
     new_decl = (
         "// TB-Q706F arm64e Stage-1 link hooks (strong definitions avoid N_WEAK_DEF & PAC auth_ptr undefs)\n"
+        "// Stack allocation alignment shift (32 KiB = 1 << 15) for 4 KiB native kernels;\n"
+        "// required by XnuPrelink fileset-26C5035r-symbols.json for AMFI _CEElementIterate.\n"
+        "extern const int unixnu_kernel_stack_shift;\n"
+        "const int unixnu_kernel_stack_shift __attribute__((used)) = 15;\n"
         "void j716f_rtc_on_store_ready(void);\n"
         "void j716f_rtc_on_store_ready(void) {}\n"
         "void native_exit_trace(int pid, const char *name, int status);\n"
