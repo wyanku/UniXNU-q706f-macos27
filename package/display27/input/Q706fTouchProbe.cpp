@@ -100,6 +100,7 @@ struct Session {
     uint32_t fwVerAddr = GBRL_FW_VER_ADDR_D;
     uint32_t icInfoAddr = GBRL_IC_INFO_ADDR_D;
     uint32_t touchDataAddr = 0;
+    uint16_t icInfoLen = 0;
     char patchPid[9] = {};
     uint8_t confirmRx[8] = {};
     uint32_t rotDeg = 0;
@@ -118,8 +119,8 @@ void updateRows(const Session &s, bool forceLog = false) {
              s.smmuSlot, s.smmuBank, s.smmuErr, s.level, s.div, (unsigned)s.actualHz,
              s.dummyLen, s.confirmRx[0], s.confirmRx[1], s.confirmRx[2], s.confirmRx[3]);
     snprintf(native_touch_rows[2], sizeof native_touch_rows[2],
-             "TCH pid=%.8s addr=0x%x fr=%u ok=%u bad=%u/%u c=%u last=(%d,%d) hid=%u",
-             s.patchPid[0] ? s.patchPid : "-", s.touchDataAddr,
+             "TCH pid=%.8s ic=%u addr=0x%x fr=%u ok=%u bad=%u/%u c=%u last=(%d,%d) hid=%u",
+             s.patchPid[0] ? s.patchPid : "-", static_cast<unsigned>(s.icInfoLen), s.touchDataAddr,
              native_touch_frames, native_touch_valid, s.badHdr, s.badData,
              native_touch_contacts, native_touch_last_x, native_touch_last_y, native_touch_hid_reports);
     if (forceLog) {
@@ -159,7 +160,7 @@ int voteRpmhRail(uintptr_t dbVa, uintptr_t tcsVa, const QcomRscLayout &layout, c
     return done ? 0 : -110;
 }
 
-int spiReadReg(Session &s, uint32_t addr, uint8_t *out, size_t len) {
+int spiReadChunk(Session &s, uint32_t addr, uint8_t *out, size_t len) {
     const size_t prefix = 1u + 4u + s.dummyLen;
     if (prefix + len > sizeof(s.txBuf)) return -22;
     s.txBuf[0] = GBRL_SPI_READ_FLAG;
@@ -176,7 +177,28 @@ int spiReadReg(Session &s, uint32_t addr, uint8_t *out, size_t len) {
     return 0;
 }
 
-int spiWriteReg(Session &s, uint32_t addr, const uint8_t *data, size_t len) {
+int spiReadReg(Session &s, uint32_t addr, uint8_t *out, size_t len) {
+    // In GENI FIFO (PIO) mode, the hardware TX/RX FIFO is 64 bytes (16x32-bit).
+    // Chunking to <= 48B payload (prefix 8B + 48B = 56B <= 64B) guarantees each
+    // transfer fits wholly inside the hardware FIFO with zero overrun under preemption.
+    const size_t maxChunk = s.spi.use_dma ? len : 48u;
+    size_t off = 0;
+    while (off < len) {
+        size_t chunk = len - off;
+        if (chunk > maxChunk) chunk = maxChunk;
+        int rc = -5;
+        for (unsigned retry = 0; retry < 3u; ++retry) {
+            rc = spiReadChunk(s, addr + static_cast<uint32_t>(off), out + off, chunk);
+            if (rc == 0) break;
+            IOSleep(1);
+        }
+        if (rc != 0) return rc;
+        off += chunk;
+    }
+    return 0;
+}
+
+int spiWriteChunk(Session &s, uint32_t addr, const uint8_t *data, size_t len) {
     const size_t prefix = 5u;
     if (prefix + len > sizeof(s.txBuf)) return -22;
     s.txBuf[0] = GBRL_SPI_WRITE_FLAG;
@@ -186,6 +208,24 @@ int spiWriteReg(Session &s, uint32_t addr, const uint8_t *data, size_t len) {
     s.txBuf[4] = static_cast<uint8_t>(addr & 0xffu);
     if (len && data) memcpy(s.txBuf + prefix, data, len);
     return geni_spi_transfer(&s.spi, s.txBuf, nullptr, prefix + len, 0);
+}
+
+int spiWriteReg(Session &s, uint32_t addr, const uint8_t *data, size_t len) {
+    const size_t maxChunk = s.spi.use_dma ? len : 48u;
+    size_t off = 0;
+    while (off < len) {
+        size_t chunk = len - off;
+        if (chunk > maxChunk) chunk = maxChunk;
+        int rc = -5;
+        for (unsigned retry = 0; retry < 3u; ++retry) {
+            rc = spiWriteChunk(s, addr + static_cast<uint32_t>(off), data + off, chunk);
+            if (rc == 0) break;
+            IOSleep(1);
+        }
+        if (rc != 0) return rc;
+        off += chunk;
+    }
+    return 0;
 }
 
 void setReset(Session &s, bool assertedLow) {
@@ -418,6 +458,7 @@ void touchThread(void *, wait_result_t) {
     rc = spiReadReg(*s, s->icInfoAddr, lenRaw, 2);
     if (rc != 0) { native_touch_error = rc; updateRows(*s, true); return; }
     uint16_t icLen = gbrl_le16(lenRaw);
+    s->icInfoLen = icLen;
     if (icLen < 80u || icLen >= GBRL_IC_INFO_MAX_LEN) {
         native_touch_error = -74;
         updateRows(*s, true);
