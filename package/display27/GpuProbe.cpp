@@ -84,6 +84,7 @@ volatile uint64_t native_gpu_idle_sleeps, native_gpu_idle_spins;
 #include "NativeAdrenoSubmit.h"
 #include "NativeAdrenoTimer.h"
 #include "NativeAdrenoABI.h"
+#include "NativeAdrenoMemory.h"
 #include "NativeAdrenoUserClient.h"
 extern "C" {
 NativeAdrenoVm *NativeAdrenoGpuContextVm();
@@ -2568,4 +2569,358 @@ extern "C" int q706f_gpu_iova_dump(uint64_t iova, uint32_t count, char *out, siz
             off * 4u, ok, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]));
     }
     return static_cast<int>(pos);
+}
+
+extern "C" int q706f_gpu_3d_test(char *out, size_t cap) {
+    if (!out || cap == 0u) return -1;
+    out[0] = '\0';
+    if (!gRing || !gNbCpu[4] || !gNb[4].iova || !gNb[4].physical || gNb[4].bytes < 0x900u || !gVa[GPB_WIN_GPU]) {
+        return snprintf(out, cap, "[usb] 3D: not ready (ring=%d scratch=%d bytes=0x%llx)\r\n",
+                        gRing != nullptr, gNbCpu[4] != nullptr,
+                        static_cast<unsigned long long>(gNb[4].bytes));
+    }
+
+    auto dcCivacRange = [](volatile void *addr, size_t bytes) {
+        uint64_t ctr = 0ULL;
+        __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+        const size_t line = static_cast<size_t>(4u) << ((ctr >> 16) & 15u);
+        const uintptr_t start = reinterpret_cast<uintptr_t>(addr) & ~(line - 1u);
+        const uintptr_t end = reinterpret_cast<uintptr_t>(addr) + bytes;
+        for (uintptr_t p = start; p < end; p += line) {
+            __asm__ volatile("dc civac, %0" :: "r"(p) : "memory");
+        }
+        __asm__ volatile("dsb sy" ::: "memory");
+    };
+
+    const uint64_t baseIova = gNb[4].iova;
+    const uint64_t basePhys = gNb[4].physical;
+    uint8_t *baseCpu = const_cast<uint8_t *>(gNbCpu[4]);
+
+    const uint64_t vsIova  = baseIova + 0x100ULL;
+    const uint64_t psIova  = baseIova + 0x200ULL;
+    const uint64_t uboIova = baseIova + 0x300ULL;
+    const uint64_t vbIova  = baseIova + 0x340ULL;
+    const uint64_t ibIova  = baseIova + 0x400ULL;
+    const uint64_t tsIova  = baseIova + 0x420ULL;
+    const uint64_t rtIova  = baseIova + 0x500ULL;
+    const uint64_t tsPhys  = basePhys + 0x420ULL;
+    const uint64_t rtPhys  = basePhys + 0x500ULL;
+
+    // Verbatim A650 IR3 VS from live WindowServer Draw2 (r3 = c4..c7 * r0, passes r1/hr1 color)
+    static const uint32_t kVsCode[] = {
+        0x00001000u, 0x40700b08u,
+        0x20081004u, 0x63808b08u,
+        0x20081008u, 0x63810b08u,
+        0x2008100cu, 0x63818b0cu,
+        0x00000000u, 0x03000000u,
+    };
+    // Verbatim A650 IR3 PS from live WindowServer Draw2 (bary.f hr1.xyzw; end -> SP_FS_OUTPUT_REG[0]=0x104)
+    static const uint32_t kPsCode[] = {
+        0x00002000u, 0x4730cb04u,
+        0x00000000u, 0x03000000u,
+    };
+    memset(baseCpu + 0x100u, 0, 0x400u);
+    memcpy(baseCpu + 0x100u, kVsCode, sizeof(kVsCode));
+    memcpy(baseCpu + 0x200u, kPsCode, sizeof(kPsCode));
+
+    // Identity 4x4 matrix in UBO[0]
+    uint32_t *ubo = reinterpret_cast<uint32_t *>(baseCpu + 0x300u);
+    ubo[0] = 0x3f800000u; ubo[5] = 0x3f800000u; ubo[10] = 0x3f800000u; ubo[15] = 0x3f800000u;
+
+    // 4 vertices (48B stride): NDC quad (-1,-1)..(1,1), FP16 color (R=1.0, G=0.5, B=0.25, A=1.0) at +0x20
+    static const uint32_t kQuadXY[4][2] = {
+        {0xbf800000u, 0xbf800000u},
+        {0x3f800000u, 0xbf800000u},
+        {0x3f800000u, 0x3f800000u},
+        {0xbf800000u, 0x3f800000u},
+    };
+    for (unsigned v = 0u; v < 4u; ++v) {
+        uint32_t *vp = reinterpret_cast<uint32_t *>(baseCpu + 0x340u + v * 48u);
+        vp[0] = kQuadXY[v][0];
+        vp[1] = kQuadXY[v][1];
+        vp[2] = 0x00000000u;
+        vp[3] = 0x3f800000u;
+        vp[8] = 0x38003c00u; // R=1.0 (0x3c00), G=0.5 (0x3800)
+        vp[9] = 0x3c003400u; // B=0.25 (0x3400), A=1.0 (0x3c00)
+    }
+    uint32_t *ib = reinterpret_cast<uint32_t *>(baseCpu + 0x400u);
+    ib[0] = 0x00010000u; ib[1] = 0x00020002u; ib[2] = 0x00000003u;
+
+    uint32_t *rt = reinterpret_cast<uint32_t *>(baseCpu + 0x500u);
+    for (unsigned i = 0u; i < 256u; ++i) rt[i] = 0xDEADBEEFu;
+    dcCivacRange(baseCpu + 0x100u, 0x800u);
+
+    auto rdCtr = [](uint32_t base, unsigned idx) -> uint64_t {
+        const uint32_t loReg = base + idx * 2u;
+        const uint32_t hiReg = loReg + 1u;
+        uint32_t hi1 = gpuRead(hiReg);
+        uint32_t lo  = gpuRead(loReg);
+        uint32_t hi2 = gpuRead(hiReg);
+        if (hi2 != hi1) lo = gpuRead(loReg);
+        return (static_cast<uint64_t>(hi2) << 32) | lo;
+    };
+
+    const uint64_t pcDraws0 = rdCtr(0x0480u, 0u);
+    const uint64_t vfdVert0 = rdCtr(0x0490u, 1u);
+    const uint64_t tseIn0   = rdCtr(0x0470u, 0u);
+    const uint64_t tseRej0  = rdCtr(0x0470u, 1u);
+    const uint64_t tseVis0  = rdCtr(0x0470u, 3u);
+    const uint64_t rasSt0   = rdCtr(0x0478u, 1u);
+    const uint64_t spVsF0   = rdCtr(0x04C0u, 2u);
+    const uint64_t spFsF0   = rdCtr(0x04C0u, 4u);
+    const uint64_t spFsH0   = rdCtr(0x04C0u, 5u);
+    const uint64_t rbPix0   = rdCtr(0x04B0u, 1u);
+    const uint64_t ccuBlk0  = rdCtr(0x04B8u, 1u);
+
+    uint32_t words[320];
+    size_t n = 0u;
+    auto pushPkt7 = [&](uint8_t op, uint16_t cnt) -> bool {
+        if (n + 1u + cnt > 320u) return false;
+        uint32_t hdr = 0u;
+        if (AdrenoPM4Type7(op, cnt, &hdr) != AdrenoPM4Success) return false;
+        words[n++] = hdr;
+        return true;
+    };
+    auto pushReg1 = [&](uint16_t reg, uint32_t val) {
+        if (n + 2u <= 320u) { words[n++] = pm4Type4(reg, 1u); words[n++] = val; }
+    };
+    auto pushRegN = [&](uint16_t reg, const uint32_t *vals, uint16_t cnt) {
+        if (n + 1u + cnt <= 320u) {
+            words[n++] = pm4Type4(reg, cnt);
+            for (uint16_t i = 0u; i < cnt; ++i) words[n++] = vals[i];
+        }
+    };
+
+    // Reset caches & set SYSMEM direct render mode (matching WindowServer IB1)
+    pushPkt7(0x63u, 1u); words[n++] = 0u;
+    pushPkt7(0x46u, 1u); words[n++] = 0x19u;
+    pushPkt7(0x46u, 1u); words[n++] = 0x18u;
+    pushPkt7(0x46u, 1u); words[n++] = 0x31u;
+    pushPkt7(0x26u, 0u);
+    pushReg1(0xBB08u, 0x000FFFFFu);
+    pushPkt7(0x26u, 0u);
+    pushReg1(0x8E07u, 0x780C0000u);
+    pushPkt7(0x43u, 3u); words[n++] = 0x00040000u; words[n++] = 0u; words[n++] = 0u;
+    pushPkt7(0x65u, 1u); words[n++] = 0x00000001u;
+    pushPkt7(0x1Du, 1u); words[n++] = 0u;
+    pushPkt7(0x64u, 1u); words[n++] = 0x00000001u;
+
+    // Binning / RB / GRAS / Viewport (16x16)
+    pushReg1(0x80A1u, 0x03C00000u);
+    pushReg1(0x8800u, 0x03C00000u);
+    pushReg1(0x8801u, 0x00000010u);
+    pushReg1(0x80A0u, 0x00000002u);
+    pushReg1(0x8004u, 0x00000000u);
+    pushReg1(0x8000u, 0x000000E0u);
+    pushReg1(0x8006u, 0x00053D22u);
+    pushReg1(0x8090u, 0x00002014u);
+    pushReg1(0x8091u, 0xFFC00001u);
+    pushReg1(0x8092u, 0x00000010u);
+    pushReg1(0x8094u, 0x00000000u);
+    pushReg1(0x809Bu, 0x00000000u);
+    pushReg1(0x8005u, 0x00000008u);
+    pushReg1(0x8101u, 0x00000000u);
+    pushReg1(0x8102u, 0x00000030u);
+    pushReg1(0x8109u, 0x00000000u);
+    const uint32_t sc16[2] = {0x00000000u, 0x000F000Fu};
+    pushRegN(0x80F0u, sc16, 2u);
+    pushRegN(0x80E0u, sc16, 2u);
+    pushRegN(0x80A8u, sc16, 2u);
+    const uint32_t vp16[6] = {0x41000000u, 0x41000000u, 0x41000000u, 0xC1000000u, 0x00000000u, 0x3F800000u};
+    pushRegN(0x8010u, vp16, 6u);
+    const uint32_t zc[2] = {0x00000000u, 0x3F800000u};
+    pushRegN(0x8070u, zc, 2u);
+
+    // Depth/Stencil off + MRT0 = 16x16 Linear BGRA8888 @ rtIova
+    pushReg1(0x8870u, 0x00000000u);
+    pushReg1(0x8871u, 0x0000003Cu);
+    pushReg1(0x8880u, 0x00700700u);
+    pushReg1(0x880Cu, 0x00000001u);
+    pushReg1(0x880Du, 0x0000000Fu);
+    pushReg1(0x880Bu, 0x00000000u);
+    pushReg1(0x8809u, 0x00000408u);
+    pushReg1(0x880Au, 0x00000000u);
+    pushReg1(0x8810u, 0x00000000u);
+    pushReg1(0x8865u, 0xFFFF0100u);
+    pushReg1(0x8820u, 0x000007E0u);
+    const uint32_t mrtBuf[6] = {
+        0x00002030u,
+        0x00000001u,
+        0x00000001u,
+        static_cast<uint32_t>(rtIova & 0xFFFFFFFFULL),
+        static_cast<uint32_t>(rtIova >> 32),
+        0x00000000u,
+    };
+    pushRegN(0x8822u, mrtBuf, 6u);
+    const uint32_t zero3[3] = {0u, 0u, 0u};
+    pushRegN(0x8903u, zero3, 3u);
+
+    // VS + PS + VPC + PC + HLSQ (verbatim from Draw2 PSO SDS)
+    pushReg1(0xA800u, 0x00100200u);
+    pushReg1(0xA824u, 0x00000001u);
+    pushReg1(0xA81Bu, 0x00000000u);
+    const uint32_t vsAddr[2] = {static_cast<uint32_t>(vsIova), static_cast<uint32_t>(vsIova >> 32)};
+    pushRegN(0xA81Cu, vsAddr, 2u);
+    pushReg1(0xA802u, 0x00000002u);
+    pushReg1(0xA803u, 0x0F0C0F04u);
+    pushReg1(0xA813u, 0x00000400u);
+    pushReg1(0xA823u, 0x0000010Fu);
+    pushReg1(0xB800u, 0x00000102u);
+    pushPkt7(0x32u, 3u);
+    words[n++] = 0x00620000u; words[n++] = vsAddr[0]; words[n++] = vsAddr[1];
+
+    pushReg1(0xA980u, 0x81500080u);
+    pushReg1(0xAB05u, 0x00000001u);
+    pushReg1(0xA982u, 0x00000000u);
+    const uint32_t psAddr[2] = {static_cast<uint32_t>(psIova), static_cast<uint32_t>(psIova >> 32)};
+    pushRegN(0xA983u, psAddr, 2u);
+    pushReg1(0xA989u, 0x00000100u);
+    pushReg1(0xA98Du, 0x00000001u);
+    pushReg1(0xA98Bu, 0x0000000Fu);
+    pushReg1(0xA98Cu, 0xFCFCFC00u);
+    pushReg1(0xA98Eu, 0x00000104u);
+    pushReg1(0xA996u, 0x00000030u);
+    pushReg1(0xAB04u, 0x0000010Fu);
+    pushReg1(0xBB10u, 0x00000101u);
+    pushReg1(0xB980u, 0x00000003u);
+    pushReg1(0xB982u, 0x00000007u);
+    const uint32_t hlsqC4[4] = {0xFCFCFCFCu, 0xFCFC00FCu, 0xFCFCFCFCu, 0x0000FCFCu};
+    pushRegN(0xB983u, hlsqC4, 4u);
+    pushPkt7(0x34u, 3u);
+    words[n++] = 0x00720000u; words[n++] = psAddr[0]; words[n++] = psAddr[1];
+
+    // VPC + PC (verbatim from Draw2)
+    pushReg1(0x9301u, 0x00FF0408u);
+    pushReg1(0x9101u, 0x00FFFF00u);
+    pushReg1(0x9311u, 0x00FFFF00u);
+    pushReg1(0x9104u, 0x00FFFFFFu);
+    pushReg1(0x9314u, 0x00FFFFFFu);
+    pushReg1(0x9108u, 0x00000003u);
+    pushReg1(0x9307u, 0x00000003u);
+    pushReg1(0x9981u, 0x00000003u);
+    pushReg1(0x9304u, 0xFF01FF04u);
+    pushReg1(0x9306u, 0x00000001u);
+    pushReg1(0x9980u, 0x00000000u);
+    pushReg1(0x9B01u, 0x00000008u);
+    pushReg1(0x9B07u, 0x00000006u);
+    pushReg1(0x9806u, 0x00000000u);
+    pushReg1(0x9803u, 0x0000FFFFu);
+    pushReg1(0x9B00u, 0x00000001u);
+    const uint32_t vpcVary[4] = {0xFFFFFFF0u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+    pushRegN(0x9212u, vpcVary, 4u);
+
+    // Load UBO[0] into VS via ST6_UBO (identical to Draw2 [0675])
+    pushPkt7(0x32u, 5u);
+    words[n++] = 0x00608000u;
+    words[n++] = 0x00000000u;
+    words[n++] = 0x00000000u;
+    words[n++] = static_cast<uint32_t>(uboIova & 0xFFFFFFFFULL);
+    words[n++] = (0x0004u << 16) | static_cast<uint32_t>(uboIova >> 32);
+
+    // VFD (1 fetch buffer, 2 attributes: pos @ +0x00 -> r0.xyzw, color @ +0x20 -> r1.xyzw)
+    pushReg1(0xA000u, 0x00000201u);
+    const uint32_t vfdC1[6] = {0xFCFCFCFCu, 0x0000FCFCu, 0xFCFCFCFCu, 0x000000FCu, 0x0000FCFCu, 0x00000000u};
+    pushRegN(0xA001u, vfdC1, 6u);
+    pushReg1(0xA008u, 0x00000006u);
+    pushReg1(0xA00Eu, 0x00000000u);
+    pushReg1(0xA00Fu, 0x00000000u);
+    const uint32_t vfdFetch[4] = {
+        static_cast<uint32_t>(vbIova & 0xFFFFFFFFULL),
+        static_cast<uint32_t>(vbIova >> 32),
+        192u, 48u,
+    };
+    pushRegN(0xA010u, vfdFetch, 4u);
+    const uint32_t vfdDec[4] = {0xC8200000u, 0x00000001u, 0xC6200400u, 0x00000001u};
+    pushRegN(0xA090u, vfdDec, 4u);
+    const uint32_t vfdDest[2] = {0x0000000Fu, 0x0000004Fu};
+    pushRegN(0xA0D0u, vfdDest, 2u);
+    pushReg1(0xBB08u, 0x00008000u);
+
+    // Draw 6 indices (2 triangles covering 16x16)
+    pushPkt7(0x38u, 7u);
+    words[n++] = 0x00000504u;
+    words[n++] = 0x00000001u;
+    words[n++] = 0x00000006u;
+    words[n++] = 0x00000000u;
+    words[n++] = static_cast<uint32_t>(ibIova & 0xFFFFFFFFULL);
+    words[n++] = static_cast<uint32_t>(ibIova >> 32);
+    words[n++] = 0x00000006u;
+
+    // Flush CCU Color to DRAM + Wait
+    pushPkt7(0x46u, 4u);
+    words[n++] = 0x0000001Du;
+    words[n++] = static_cast<uint32_t>(tsIova & 0xFFFFFFFFULL);
+    words[n++] = static_cast<uint32_t>(tsIova >> 32);
+    words[n++] = 0x3D006501u;
+    pushPkt7(0x12u, 0u);
+    pushPkt7(0x26u, 0u);
+
+    uint32_t fence = 0u;
+    const IOReturn subRc = native_adreno_submit_ring_words(words, n, &fence);
+    const IOReturn waitRc = (subRc == kIOReturnSuccess) ? native_adreno_wait_ring_fence(fence, 500000ULL) : subRc;
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    uint32_t d0 = 0xBAD00000u, d1 = 0xBAD00000u, dMid = 0xBAD00000u, tsDram = 0xBAD00000u;
+    (void)dramRead32(rtPhys, &d0);
+    (void)dramRead32(rtPhys + 4ULL, &d1);
+    (void)dramRead32(rtPhys + (8ULL * 64ULL) + (8ULL * 4ULL), &dMid);
+    (void)dramRead32(tsPhys, &tsDram);
+    const uint32_t cb0Fsr = gSmmuMap ? smmuRead(smmuBank0() + 0x58u) : 0xDEADBEEFu;
+
+    return snprintf(out, cap,
+        "[usb] 3D: words=%zu sub=0x%x wait=0x%x fence=%u dram=%08x %08x mid=%08x ts=%08x fsr=%08x hwflt=%x\r\n"
+        "[usb] 3D.PERF: draws=+%llu verts=+%llu tse(in=+%llu rej=+%llu vis=+%llu) ras=+%llu sp(vs=+%llu fs_f=+%llu fs_h=+%llu) rb=+%llu ccu=+%llu\r\n",
+        n, static_cast<unsigned>(subRc), static_cast<unsigned>(waitRc), fence,
+        d0, d1, dMid, tsDram, cb0Fsr, gpuRead(0x0821u),
+        static_cast<unsigned long long>(rdCtr(0x0480u, 0u) - pcDraws0),
+        static_cast<unsigned long long>(rdCtr(0x0490u, 1u) - vfdVert0),
+        static_cast<unsigned long long>(rdCtr(0x0470u, 0u) - tseIn0),
+        static_cast<unsigned long long>(rdCtr(0x0470u, 1u) - tseRej0),
+        static_cast<unsigned long long>(rdCtr(0x0470u, 3u) - tseVis0),
+        static_cast<unsigned long long>(rdCtr(0x0478u, 1u) - rasSt0),
+        static_cast<unsigned long long>(rdCtr(0x04C0u, 2u) - spVsF0),
+        static_cast<unsigned long long>(rdCtr(0x04C0u, 4u) - spFsF0),
+        static_cast<unsigned long long>(rdCtr(0x04C0u, 5u) - spFsH0),
+        static_cast<unsigned long long>(rdCtr(0x04B0u, 1u) - rbPix0),
+        static_cast<unsigned long long>(rdCtr(0x04B8u, 1u) - ccuBlk0));
+}
+
+extern "C" int q706f_gpu_wc_test(char *out, size_t cap) {
+    if (!out || cap == 0u) return -1;
+    out[0] = '\0';
+    IOBufferMemoryDescriptor *md = IOBufferMemoryDescriptor::inTaskWithOptions(
+        kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared, 4096u, 4096u);
+    if (!md) return snprintf(out, cap, "[usb] WC: alloc failed\r\n");
+    const IOReturn prepRc = md->prepare();
+    const uint64_t pa = (prepRc == kIOReturnSuccess) ? md->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone) : 0ULL;
+    volatile uint32_t *cpu = static_cast<volatile uint32_t *>(md->getBytesNoCopy());
+    if (prepRc != kIOReturnSuccess || !pa || !cpu) {
+        if (prepRc == kIOReturnSuccess) md->complete();
+        md->release();
+        return snprintf(out, cap, "[usb] WC: prep=0x%x pa=%012llx\r\n",
+                        static_cast<unsigned>(prepRc), static_cast<unsigned long long>(pa));
+    }
+    cpu[0] = 0x11111111u;
+    __asm__ volatile("dc civac, %0; dsb sy" :: "r"(cpu) : "memory");
+    uint32_t dBefore = 0xBAD00000u;
+    (void)dramRead32(pa, &dBefore);
+
+    NativeAdrenoPhysicalSpan sp{0ULL, pa, 4096ULL};
+    const IOReturn wcRc = NativeAdrenoSetPagesCacheMode(&sp, 1u, true);
+    cpu[0] = 0xCAFEBABEu;
+    __asm__ volatile("dsb sy" ::: "memory");
+    uint32_t dNoFlush = 0xBAD00000u;
+    (void)dramRead32(pa, &dNoFlush);
+
+    __asm__ volatile("dc civac, %0; dsb sy" :: "r"(cpu) : "memory");
+    uint32_t dAfterFlush = 0xBAD00000u;
+    (void)dramRead32(pa, &dAfterFlush);
+
+    (void)NativeAdrenoSetPagesCacheMode(&sp, 1u, false);
+    md->complete();
+    md->release();
+    return snprintf(out, cap,
+        "[usb] WC: pa=%012llx wc_rc=0x%x before=%08x after_wc_noflush=%08x after_civac=%08x\r\n",
+        static_cast<unsigned long long>(pa), static_cast<unsigned>(wcRc),
+        dBefore, dNoFlush, dAfterFlush);
 }
