@@ -34,7 +34,7 @@ extern unsigned int vm_page_free_count;
 extern unsigned int vm_page_wire_count;
 extern unsigned int vm_page_active_count;
 
-/* Strongly defined by GpuProbe.cpp, Q706fDisplayProbe.cpp, NativeGOPPresenter.cpp, NativeLegacyDisplay.cpp, input/* */
+/* Strongly defined by GpuProbe.cpp, Q706fDisplayProbe.cpp, NativeGOPPresenter.cpp, NativeLegacyDisplay.cpp, and input drivers */
 extern char native_gpu_rows[31][120];
 extern char q706f_gpu_tiling_row[120];
 extern char native_touch_rows[3][120];
