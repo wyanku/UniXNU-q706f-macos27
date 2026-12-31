@@ -1036,6 +1036,143 @@ public:
     record_hash(usbdbg_src)
     print('PASS: TB-Q706F Ramoops + bare-metal USB CDC-ACM live debug terminal staged')
 
+    # =========================================================================
+    # 7b. TB-Q706F Goodix GT9916 SPI Touch + PM8150 Buttons + macOS 27.3 HID
+    # =========================================================================
+    input_dir = src_dir / 'input'
+    geni_dir = next(
+        (p for p in (
+            ROOT / 'drivers/QcomGeniSpi',
+            ROOT / 'kits/QcomGeniSpi',
+            (core_dir / 'drivers/QcomGeniSpi') if core_dir else None,
+            device_dir / 'drivers/QcomGeniSpi',
+        ) if p and (p / 'GeniSpi.c').is_file() and (p / 'GeniSpi.h').is_file()),
+        None,
+    )
+    require(geni_dir is not None, f'Missing QcomGeniSpi (GeniSpi.c/GeniSpi.h) under {ROOT}/drivers or {core_dir}/drivers')
+
+    geni_src = geni_dir / 'GeniSpi.c'
+    geni_o = fp_dir / 'GeniSpi.o'
+    cc(geni_src, geni_o, extra=('-I', str(geni_dir)))
+    objs.append(geni_o)
+
+    tstate_src = input_dir / 'Q706fTouchState.cpp'
+    tstate_o = fp_dir / 'Q706fTouchState.o'
+    cxx(tstate_src, tstate_o, extra=('-I', str(input_dir)))
+    objs.append(tstate_o)
+    record_hash(tstate_src)
+
+    tprobe_src = input_dir / 'Q706fTouchProbe.cpp'
+    tprobe_o = fp_dir / 'Q706fTouchProbe.o'
+    cxx(tprobe_src, tprobe_o, extra=('-I', str(input_dir), '-I', str(geni_dir), '-I', str(usbdbg_dir), '-I', str(src_dir)))
+    objs.append(tprobe_o)
+    record_hash(tprobe_src)
+
+    btn_src = input_dir / 'Q706fButtons.c'
+    btn_o = fp_dir / 'Q706fButtons.o'
+    cc(btn_src, btn_o, extra=('-I', str(input_dir)))
+    objs.append(btn_o)
+    record_hash(btn_src)
+
+    hid_syms = entry_syms('com.apple.iokit.IOHIDFamily')
+    hztv_va = hid_syms['__ZTV11IOHIDDevice']
+    hslot_vas, hslot_divs = decode_vtable(hztv_va, 334, 'IOHIDDevice')
+    hid_abi = '''// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Generated statically from macOS 27.3 (26C5035r) IOHIDFamily IOHIDDevice.
+#pragma once
+#include <IOKit/IOService.h>
+#include <IOKit/IOMemoryDescriptor.h>
+class IOHIDElementPrivate;
+class IOHIDEventQueue;
+class IOHIDCompletion;
+class IOBufferMemoryDescriptor;
+enum IOHIDReportType {
+    kIOHIDReportTypeInput = 0,
+    kIOHIDReportTypeOutput = 1,
+    kIOHIDReportTypeFeature = 2
+};
+class IOHIDDevice : public IOService {
+    OSDeclareAbstractStructors(IOHIDDevice)
+    unsigned char originalHidPrivate[0xd0 - sizeof(IOService)];
+public:
+    using IOService::setProperty;
+    using IOService::matchPropertyTable;
+    using IOService::newUserClient;
+    kern_return_t Dispatch(const IORPC rpc) override;
+    void free() override;
+    bool init(OSDictionary *properties = nullptr) override;
+    bool setProperty(const OSSymbol *aKey, OSObject *anObject) override;
+    bool willTerminate(IOService *provider, IOOptionBits options) override;
+    bool didTerminate(IOService *provider, IOOptionBits options, bool *defer) override;
+    IOReturn configureReport(IOReportChannelList *channels, IOReportConfigureAction action, void *result, void *destination) override;
+    IOReturn updateReport(IOReportChannelList *channels, IOReportUpdateAction action, void *result, void *destination) override;
+    bool start(IOService *provider) override;
+    void stop(IOService *provider) override;
+    bool handleOpen(IOService *forClient, IOOptionBits options, void *arg) override;
+    void handleClose(IOService *forClient, IOOptionBits options) override;
+    bool handleIsOpen(const IOService *forClient) const override;
+    bool matchPropertyTable(OSDictionary *table, SInt32 *score) override;
+    IOReturn message(UInt32 type, IOService *provider, void *argument = nullptr) override;
+    IOReturn newUserClient(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties, IOUserClient **handler) override;
+'''
+    hid_named = {
+        275: '    virtual OSString *newTransportString() const;\n',
+        276: '    virtual OSString *newManufacturerString() const;\n',
+        277: '    virtual OSString *newProductString() const;\n',
+        278: '    virtual OSNumber *newVendorIDNumber() const;\n',
+        279: '    virtual OSNumber *newProductIDNumber() const;\n',
+        284: '    virtual IOReturn newReportDescriptor(IOMemoryDescriptor **descriptor) const = 0;\n',
+        285: '    virtual IOReturn handleReport(IOMemoryDescriptor *report, IOHIDReportType reportType = kIOHIDReportTypeInput, IOOptionBits options = 0);\n',
+        287: '    virtual IOReturn setReport(IOMemoryDescriptor *report, IOHIDReportType reportType, IOOptionBits options = 0);\n',
+    }
+    for si in range(272, 334):
+        hid_abi += hid_named.get(si, f'    virtual void opaqueHid{si}();\n')
+    hid_abi += '};\nstatic_assert(sizeof(IOHIDDevice) == 0xd0, "26C5035r IOHIDDevice size");\n'
+    (fp_dir / 'OriginalHidDeviceMacABI.h').write_text(hid_abi, encoding='utf-8')
+
+    hid_src = input_dir / 'Q706fMacHidInput.cpp'
+    hid_o = fp_dir / 'Q706fMacHidInput.o'
+    hid_lo = fp_dir / 'Q706fMacHidInput.late.o'
+    cxx(hid_src, hid_o, extra=('-I', str(fp_dir), '-I', str(input_dir), '-Wno-overloaded-virtual'))
+    stage_late_init(hid_o, hid_lo, 'Q706fMacHidInput.cpp')
+    hraw = hid_o.read_bytes()
+    hsyms = obj_symbols(hraw)
+    hvt, hvsec, hcomp = obj_vtable_relocs(hraw, hsyms, '__ZTV16Q706fMacHidInput', 334)
+    for si in (12, 22, 77, 79, 132, 133, 137, 138, 190, 191, 195, 196, 197, 205, 236, 244, 275, 276, 277, 284, 285):
+        w_val = struct.unpack_from('<Q', hraw, hvsec['fileoff'] + (hvt + 16 + si * 8 - hvsec['va']))[0]
+        got_div = (w_val >> 32) & 0xFFFF
+        require(got_div == hslot_divs[si], f'Q706fMacHidInput slot {si} ({hcomp[si]}) PAC div {got_div:#06x} != {hslot_divs[si]:#06x}')
+    hbind = {
+        '__ZN11IOHIDDeviceC2EPK11OSMetaClass': hid_syms['__ZN11IOHIDDeviceC2EPK11OSMetaClass'],
+        '__ZN11IOHIDDeviceD2Ev': hid_syms['__ZN11IOHIDDeviceD2Ev'],
+        '__ZN11IOHIDDevice10gMetaClassE': hid_syms['__ZN11IOHIDDevice10gMetaClassE'],
+        '__ZTV11IOHIDDevice': hztv_va,
+        '__ZN11IOHIDDevice5startEP9IOService': hid_syms['__ZN11IOHIDDevice5startEP9IOService'],
+        '__ZN11IOHIDDevice4stopEP9IOService': hid_syms['__ZN11IOHIDDevice4stopEP9IOService'],
+        '__ZN11IOHIDDevice4freeEv': hid_syms['__ZN11IOHIDDevice4freeEv'],
+    }
+    for si, nm in enumerate(hcomp):
+        if '11IOHIDDevice' in nm:
+            require(si != 284, f'Pure virtual slot 284 left unbound: {nm}')
+            hbind[nm] = hslot_vas[si]
+    hundef = {nm for nm, _, k, _ in hsyms if k == 1 and '11IOHIDDevice' in nm}
+    require(not (hundef - set(hbind)), f'Unbound IOHIDDevice symbols: {sorted(hundef - set(hbind))}')
+    objs += emit_trampolines(
+        'hid-device',
+        {nm: hbind[nm] for nm in hundef},
+        {'__ZN11IOHIDDevice10gMetaClassE', '__ZTV11IOHIDDevice'},
+        slide,
+    )
+    objs.append(hid_lo)
+    record_hash(hid_src)
+
+    hprobe_src = input_dir / 'Q706fHidInputProbe.cpp'
+    hprobe_o = fp_dir / 'Q706fHidInputProbe.o'
+    cxx(hprobe_src, hprobe_o, extra=('-I', str(input_dir)))
+    objs.append(hprobe_o)
+    record_hash(hprobe_src)
+    print('PASS: TB-Q706F Goodix GT9916 SPI Touch + PM8150 Buttons + 334-slot IOHIDDevice staged')
+
     stubs_src = src_dir / 'Q706fDisplayStubs.c'
     stubs_o = fp_dir / 'Q706fDisplayStubs.o'
     cc(stubs_src, stubs_o)

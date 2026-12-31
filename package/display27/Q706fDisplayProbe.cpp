@@ -141,6 +141,9 @@ extern void q706f_software_aes_probe(void);
 extern void native_keystore_probe(void);
 extern void q706f_ethernet_probe(void);
 extern void pipa_usb_host_probe(void);
+extern void q706f_hid_input_probe(void);
+extern void q706f_buttons_probe(void);
+extern void q706f_touch_probe(void);
 extern void native_gpu_probe(void);
 
 bool native_legacy_prepare_scanout(void) {
@@ -423,11 +426,16 @@ void native_legacy_display_late_probe(void) {
         if (eth) q706f_ethernet_probe();
     }
 
-    // 4. Bring up SM8250 USB-C Host (DWC3 xHCI -> AppleUSBXHCI) for keyboard/mouse/hubs (opt-out: pipa-usb=0).
+    // 4. Bring up SM8250 USB-C Host (DWC3 xHCI + PM8150B GPIO8 OTG_BOOST -> AppleUSBXHCI) (opt-out: pipa-usb=0).
     pipa_usb_host_probe();
 
     // 5. Bring up Adreno 650 GPU + AGXAccelerator (enabled when pipa-gpu=<1..12> is passed).
     native_gpu_probe();
+
+    // 5b. Register macOS 27.3 IOHIDDevice bridge, PM8150 Power/Vol buttons, and Goodix GT9916 SPI touch.
+    q706f_hid_input_probe();
+    q706f_buttons_probe();
+    q706f_touch_probe();
 
     // 6. Bring up 2560x1600 GopFramebuffer (IOMobileFramebufferLegacy).
     IOService *display = pendingLegacyDisplay;

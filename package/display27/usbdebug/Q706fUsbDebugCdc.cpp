@@ -34,9 +34,14 @@ extern unsigned int vm_page_free_count;
 extern unsigned int vm_page_wire_count;
 extern unsigned int vm_page_active_count;
 
-/* Strongly defined by GpuProbe.cpp, Q706fDisplayProbe.cpp, NativeGOPPresenter.cpp, NativeLegacyDisplay.cpp */
+/* Strongly defined by GpuProbe.cpp, Q706fDisplayProbe.cpp, NativeGOPPresenter.cpp, NativeLegacyDisplay.cpp, input/* */
 extern char native_gpu_rows[31][120];
 extern char q706f_gpu_tiling_row[120];
+extern char native_touch_rows[3][120];
+extern char native_buttons_row[120];
+extern volatile uint32_t native_hid_stage;
+extern volatile int native_hid_load_status;
+extern volatile int native_hid_input_meta_status;
 extern volatile uint32_t native_gpu_step;
 extern volatile uint32_t native_legacy_stage;
 extern volatile uint64_t native_legacy_video_base;
@@ -673,6 +678,20 @@ static void dumpGpuToReply(TerminalSession &s) {
     }
     if (q706f_gpu_tiling_row[0]) {
         snprintf(buf, sizeof(buf), "[usb] GPU[TILE]: %.119s\r\n", q706f_gpu_tiling_row);
+        s.reply.writeStr(buf);
+    }
+    snprintf(buf, sizeof(buf), "[usb] HID: stage=%u load=0x%x meta=%d\r\n",
+             static_cast<unsigned>(native_hid_stage),
+             static_cast<unsigned>(native_hid_load_status),
+             native_hid_input_meta_status);
+    s.reply.writeStr(buf);
+    if (native_buttons_row[0]) {
+        snprintf(buf, sizeof(buf), "[usb] BUTTONS: %.119s\r\n", native_buttons_row);
+        s.reply.writeStr(buf);
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+        if (!native_touch_rows[i][0]) continue;
+        snprintf(buf, sizeof(buf), "[usb] TOUCH[%u]: %.119s\r\n", i, native_touch_rows[i]);
         s.reply.writeStr(buf);
     }
 }

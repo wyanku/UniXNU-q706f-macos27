@@ -117,14 +117,18 @@ struct SpmiContext {
     uint32_t apidDcdc = 0xFFFFFFFFu;
     uint32_t apidUsbin = 0xFFFFFFFFu;
     uint32_t apidTypec = 0xFFFFFFFFu;
+    uint32_t apidGpio8 = 0xFFFFFFFFu;
     uint8_t ownerDcdc = 0xFFu;
     uint8_t ownerUsbin = 0xFFu;
     uint8_t ownerTypec = 0xFFu;
+    uint8_t ownerGpio8 = 0xFFu;
     volatile uint32_t *obsDcdc = nullptr;
     volatile uint32_t *chDcdc = nullptr;
     volatile uint32_t *obsUsbin = nullptr;
     volatile uint32_t *obsTypec = nullptr;
     volatile uint32_t *chTypec = nullptr;
+    volatile uint32_t *obsGpio8 = nullptr;
+    volatile uint32_t *chGpio8 = nullptr;
     bool ready = false;
 
     int findApid(uint16_t ppid, uint32_t *apid, uint8_t *ownerOut) const {
@@ -164,9 +168,13 @@ struct SpmiContext {
         if (findApid(USBH_SPMI_PPID_SMB_USBIN, &apidUsbin, &ownerUsbin) == 0) {
             obsUsbin = mapPage(kSpmiObsrvr + kSpmiObsStride * apidUsbin);
         }
+        if (findApid(USBH_SPMI_PPID_PM8150B_GPIO8, &apidGpio8, &ownerGpio8) == 0) {
+            obsGpio8 = mapPage(kSpmiObsrvr + kSpmiObsStride * apidGpio8);
+            chGpio8 = mapPage(kSpmiChnls + kSpmiChnlStride * apidGpio8);
+        }
         ready = (obsTypec != nullptr && obsDcdc != nullptr && obsUsbin != nullptr);
-        IOLog("PipaUsbHost: spmi typec=%u(ee%u) dcdc=%u(ee%u) usbin=%u(ee%u) ready=%d\n",
-              apidTypec, ownerTypec, apidDcdc, ownerDcdc, apidUsbin, ownerUsbin, ready ? 1 : 0);
+        IOLog("PipaUsbHost: spmi typec=%u(ee%u) dcdc=%u(ee%u) usbin=%u(ee%u) gpio8=%u(ee%u) ready=%d\n",
+              apidTypec, ownerTypec, apidDcdc, ownerDcdc, apidUsbin, ownerUsbin, apidGpio8, ownerGpio8, ready ? 1 : 0);
         return ready;
     }
 
@@ -182,6 +190,7 @@ struct SpmiContext {
         if (ppid == USBH_SPMI_PPID_SMB_TYPEC) return obsTypec;
         if (ppid == USBH_SPMI_PPID_SMB_DCDC) return obsDcdc;
         if (ppid == USBH_SPMI_PPID_SMB_USBIN) return obsUsbin;
+        if (ppid == USBH_SPMI_PPID_PM8150B_GPIO8) return obsGpio8;
         return nullptr;
     }
 
@@ -193,6 +202,10 @@ struct SpmiContext {
         if (ppid == USBH_SPMI_PPID_SMB_DCDC) {
             if (ownerOut) *ownerOut = ownerDcdc;
             return chDcdc;
+        }
+        if (ppid == USBH_SPMI_PPID_PM8150B_GPIO8) {
+            if (ownerOut) *ownerOut = ownerGpio8;
+            return chGpio8;
         }
         return nullptr;
     }
@@ -1751,9 +1764,13 @@ void usbHostThread(void *, wait_result_t) {
                         otgActive = needOtg;
                         lastOtgErr = 0;
                         if (shouldLog) {
-                            IOLog("PipaUsbHost: Type-C role=%d cc=%02x src=%02x usbin=%02x -> 5V OTG VBUS %s (otg=%02x cfg=%02x mode=%02x)\n",
+                            uint8_t g8Mode = 0, g8Src = 0, g8En = 0;
+                            (void)cbSpmiRead8(&gCtx, USBH_SPMI_PPID_PM8150B_GPIO8, USBH_PMIC_GPIO_MODE_CTL, &g8Mode);
+                            (void)cbSpmiRead8(&gCtx, USBH_SPMI_PPID_PM8150B_GPIO8, USBH_PMIC_GPIO_LV_MV_OUT_SRC, &g8Src);
+                            (void)cbSpmiRead8(&gCtx, USBH_SPMI_PPID_PM8150B_GPIO8, USBH_PMIC_GPIO_EN_CTL, &g8En);
+                            IOLog("PipaUsbHost: Type-C role=%d cc=%02x src=%02x usbin=%02x -> 5V OTG VBUS %s (otg=%02x cfg=%02x mode=%02x g8=%02x/%02x/%02x)\n",
                                   static_cast<int>(tc.role), tc.misc_sts, tc.src_sts, tc.usbin_sts,
-                                  needOtg ? "ON" : "OFF", rbOtg, rbCfg, modeCfg);
+                                  needOtg ? "ON" : "OFF", rbOtg, rbCfg, modeCfg, g8Mode, g8Src, g8En);
                         }
                     } else if (vrc != lastOtgErr) {
                         lastOtgErr = vrc;

@@ -392,6 +392,17 @@
 #define USBH_SPMI_PPID_SMB_DCDC         0x211u  // qcom,dcdc@1100 / pm8150b_vbus
 #define USBH_SPMI_PPID_SMB_USBIN        0x213u  // qcom,usb@1300
 #define USBH_SPMI_PPID_SMB_TYPEC        0x215u  // qcom,typec@1500 / pm8150b_typec
+#define USBH_SPMI_PPID_PM8150B_GPIO8    0x2c7u  // TB-Q706F PM8150B GPIO8 OTG_BOOST (pinctrl@c000 + 7*0x100)
+
+// PMIC LV/MV GPIO registers (Linux drivers/pinctrl/qcom/pinctrl-spmi-gpio.c):
+#define USBH_PMIC_GPIO_TYPE             0x04u
+#define USBH_PMIC_GPIO_SUBTYPE          0x05u
+#define USBH_PMIC_GPIO_SUBTYPE_LV_MIN   0x10u
+#define USBH_PMIC_GPIO_MODE_CTL         0x40u   // LV/MV: bits[1:0]=1 digital output
+#define USBH_PMIC_GPIO_DIG_VIN_CTL      0x41u   // power-source = 0
+#define USBH_PMIC_GPIO_LV_MV_OUT_SRC    0x44u   // bit 7 = OUTPUT_INVERT (0x80=HIGH, 0x00=LOW)
+#define USBH_PMIC_GPIO_DIG_OUT_CTL      0x45u   // CMOS output buffer
+#define USBH_PMIC_GPIO_EN_CTL           0x46u   // bit 7 = enable pad
 
 // DCDC OTG 5V VBUS boost (smb5-reg.h, PPID 0x211):
 #define USBH_SMB_DCDC_CMD_OTG           0x40u
@@ -1052,12 +1063,41 @@ static inline int usbh_ensure_typec_drp(const struct usbh_io *io, int *changed, 
     return usbh_typec_needs_drp_fix(rb) ? -444 : 0;
 }
 
-// Enable or disable PM8150B 5V OTG VBUS boost following pipa PmicDxeLa (`pm_schg_otg_enable` 0x22e08):
+// TB-Q706F external 5V OTG VBUS boost/switch enable via PM8150B GPIO8 (OTG_BOOST, PPID 0x2c7).
+// Verified from stock dtbo_14.dts (`qcom,gpio_boost_en = <&pm8150b_gpios 8 0>`) and Linux Q706F DTS
+// (`usb_vbus_5p0: gpio = <&pm8150b_gpios 8 GPIO_ACTIVE_HIGH>`).
+static inline int usbh_set_q706f_otg_boost_gpio(const struct usbh_io *io, int enable) {
+    if (!io || !io->spmi_read8 || !io->spmi_write8) return -1;
+    uint8_t type = 0, subtype = 0;
+    if (io->spmi_read8(io->cookie, USBH_SPMI_PPID_PM8150B_GPIO8, USBH_PMIC_GPIO_TYPE, &type)) return -461;
+    if (io->spmi_read8(io->cookie, USBH_SPMI_PPID_PM8150B_GPIO8, USBH_PMIC_GPIO_SUBTYPE, &subtype)) return -462;
+    if (type != 0x10u) return -463;
+    if (subtype >= USBH_PMIC_GPIO_SUBTYPE_LV_MIN) {
+        if (io->spmi_write8(io->cookie, USBH_SPMI_PPID_PM8150B_GPIO8, USBH_PMIC_GPIO_DIG_VIN_CTL, 0x00u)) return -464;
+        if (io->spmi_write8(io->cookie, USBH_SPMI_PPID_PM8150B_GPIO8, USBH_PMIC_GPIO_DIG_OUT_CTL, 0x01u)) return -465;
+        if (io->spmi_write8(io->cookie, USBH_SPMI_PPID_PM8150B_GPIO8, USBH_PMIC_GPIO_LV_MV_OUT_SRC, enable ? 0x80u : 0x00u)) return -466;
+        if (io->spmi_write8(io->cookie, USBH_SPMI_PPID_PM8150B_GPIO8, USBH_PMIC_GPIO_MODE_CTL, 0x01u)) return -467;
+        if (io->spmi_write8(io->cookie, USBH_SPMI_PPID_PM8150B_GPIO8, USBH_PMIC_GPIO_EN_CTL, 0x80u)) return -468;
+    } else {
+        uint8_t mode = (uint8_t)((1u << 4) | (enable ? 1u : 0u));
+        if (io->spmi_write8(io->cookie, USBH_SPMI_PPID_PM8150B_GPIO8, USBH_PMIC_GPIO_MODE_CTL, mode)) return -467;
+        if (io->spmi_write8(io->cookie, USBH_SPMI_PPID_PM8150B_GPIO8, USBH_PMIC_GPIO_EN_CTL, 0x80u)) return -468;
+    }
+    return 0;
+}
+
+// Enable or disable PM8150B 5V OTG VBUS boost following pipa PmicDxeLa (`pm_schg_otg_enable` 0x22e08)
+// plus TB-Q706F PM8150B GPIO8 (`OTG_BOOST`) active-high VBUS regulator enable:
 // 1) clear OTG_CFG.OTG_EN_SRC_CFG (0x211:0x53 bit 1 = 0 -> SW CMD_OTG control),
 // 2) ensure non-zero OTG_ICL_CFG (0x211:0x52) when enabling,
-// 3) RMW CMD_OTG.OTG_EN (0x211:0x40 bit 0) and verify readback.
+// 3) RMW CMD_OTG.OTG_EN (0x211:0x40 bit 0) and verify readback,
+// 4) drive PM8150B GPIO8 (0x2c7) HIGH when enabling or LOW when disabling.
 static inline int usbh_set_otg_vbus(const struct usbh_io *io, int enable) {
     if (!io || !io->spmi_read8 || !io->spmi_write8) return -1;
+
+    if (!enable) {
+        (void)usbh_set_q706f_otg_boost_gpio(io, 0);
+    }
 
     uint8_t otg_cfg = 0;
     if (io->spmi_read8(io->cookie, USBH_SPMI_PPID_SMB_DCDC, USBH_SMB_DCDC_OTG_CFG, &otg_cfg)) return -451;
@@ -1080,6 +1120,10 @@ static inline int usbh_set_otg_vbus(const struct usbh_io *io, int enable) {
     uint8_t want_cmd = enable ? (uint8_t)(cmd | USBH_SMB_DCDC_OTG_EN)
                               : (uint8_t)(cmd & (uint8_t)~USBH_SMB_DCDC_OTG_EN);
     if (io->spmi_write8(io->cookie, USBH_SPMI_PPID_SMB_DCDC, USBH_SMB_DCDC_CMD_OTG, want_cmd)) return -455;
+
+    if (enable) {
+        (void)usbh_set_q706f_otg_boost_gpio(io, 1);
+    }
 
     uint8_t rb_cmd = 0, rb_cfg = 0;
     if (io->spmi_read8(io->cookie, USBH_SPMI_PPID_SMB_DCDC, USBH_SMB_DCDC_CMD_OTG, &rb_cmd)) return -456;
