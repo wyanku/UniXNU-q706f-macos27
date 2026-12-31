@@ -105,14 +105,14 @@ index 716e402..604802c 100644
      opts.storage_8bit = false;
      opts.uche_trap_base = 0x0001fffffffff000ull;
 +    if (chip_id == NM_AIR_CHIP_ADRENO_650) {
-+        // Gen6 uses direct ST6_UBO rather than A7xx UBO->uniform preamble promotion.
-+        // Set IR3_DBG_NOUBOOPT before ir3_compiler_create() so the first compiler instance observes it.
-+        static std::once_flag a650_ir3_dbg_once;
-+        std::call_once(a650_ir3_dbg_once, [] {
-+            ir3_shader_debug = static_cast<enum ir3_shader_debug>(ir3_shader_debug | IR3_DBG_NOUBOOPT);
-+        });
++        setenv("IR3_SHADER_DEBUG", "nouboopt", 0);
 +    }
      ctx->ir3 = ir3_compiler_create(nullptr, &ctx->dev_id, &ctx->dev_info, &opts);
++    if (chip_id == NM_AIR_CHIP_ADRENO_650) {
++        // Must also set IR3_DBG_NOUBOOPT after ir3_compiler_create(), which runs
++        // ir3_compiler_debug_init() via call_once and overwrites ir3_shader_debug.
++        ir3_shader_debug = static_cast<enum ir3_shader_debug>(ir3_shader_debug | IR3_DBG_NOUBOOPT);
++    }
      if (!ctx->ir3) {
          std::free(ctx);
 @@ -2073,6 +2089,7 @@ NmAirStatus nm_air_compile(NmAirCompiler *compiler,

@@ -1816,73 +1816,7 @@ void memBench() {
     }
 }
 
-char gWcDiagRow[256] = "[usb] WC: not yet run\r\n";
-
-void runWcDiagOnce() {
-    IOBufferMemoryDescriptor *md = IOBufferMemoryDescriptor::inTaskWithOptions(
-        kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared, 4096u, 4096u);
-    if (!md) {
-        snprintf(gWcDiagRow, sizeof(gWcDiagRow), "[usb] WC: alloc failed\r\n");
-        return;
-    }
-    const IOReturn prepRc = md->prepare();
-    const uint64_t pa = (prepRc == kIOReturnSuccess) ? md->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone) : 0ULL;
-    volatile uint32_t *kcpu = static_cast<volatile uint32_t *>(md->getBytesNoCopy());
-    if (prepRc != kIOReturnSuccess || !pa || !kcpu) {
-        if (prepRc == kIOReturnSuccess) md->complete();
-        md->release();
-        snprintf(gWcDiagRow, sizeof(gWcDiagRow), "[usb] WC: prep=0x%x pa=%012llx\r\n",
-                 static_cast<unsigned>(prepRc), static_cast<unsigned long long>(pa));
-        return;
-    }
-    uint64_t mairEl1 = 0ULL;
-    __asm__ volatile("mrs %0, mair_el1" : "=r"(mairEl1));
-    unsigned contigHint = 99u;
-    (void)PE_parse_boot_argn("use_contiguous_hint", &contigHint, sizeof(contigHint));
-
-    const unsigned int pn = static_cast<unsigned int>(pa >> 12);
-    const unsigned int attrBefore = pmap_cache_attributes(pn);
-    kcpu[0] = 0x11111111u;
-    __asm__ volatile("dc civac, %0; dsb sy" :: "r"(kcpu) : "memory");
-    uint32_t dInit = 0xBAD00000u;
-    (void)dramRead32(pa, &dInit);
-
-    NativeAdrenoPhysicalSpan sp{0ULL, pa, 4096ULL};
-    const IOReturn wcRc = NativeAdrenoSetPagesCacheMode(&sp, 1u, true);
-    const unsigned int attrAfter = pmap_cache_attributes(pn);
-
-    kcpu[0] = 0xCAFEBABEu;
-    __asm__ volatile("dsb sy" ::: "memory");
-    uint32_t dKNoFlush = 0xBAD00000u;
-    (void)dramRead32(pa, &dKNoFlush);
-
-    uint32_t dMapWcNoFlush = 0xBAD00000u;
-    IOMemoryMap *wcMap = md->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapWriteCombineCache, 0, 4096u);
-    if (wcMap) {
-        volatile uint32_t *wcpu = reinterpret_cast<volatile uint32_t *>(wcMap->getVirtualAddress());
-        if (wcpu) {
-            wcpu[0] = 0x12345678u;
-            __asm__ volatile("dsb sy" ::: "memory");
-            (void)dramRead32(pa, &dMapWcNoFlush);
-        }
-        wcMap->release();
-    }
-
-    __asm__ volatile("dc civac, %0; dsb sy" :: "r"(kcpu) : "memory");
-    uint32_t dAfterCivac = 0xBAD00000u;
-    (void)dramRead32(pa, &dAfterCivac);
-
-    (void)NativeAdrenoSetPagesCacheMode(&sp, 1u, false);
-    md->complete();
-    md->release();
-
-    snprintf(gWcDiagRow, sizeof(gWcDiagRow),
-             "[usb] WC: pa=%012llx rc=0x%x attr=%x->%x init=%08x k_nf=%08x wcmap_nf=%08x civac=%08x mair=%016llx contig=%u\r\n",
-             static_cast<unsigned long long>(pa), static_cast<unsigned>(wcRc),
-             attrBefore, attrAfter, dInit, dKNoFlush, dMapWcNoFlush, dAfterCivac,
-             static_cast<unsigned long long>(mairEl1), contigHint);
-    IOLog("Q706fGpu: %s", gWcDiagRow);
-}
+char gWcDiagRow[256] = "[usb] WC: disabled (known kernel_task pmap deadlock)\r\n";
 
 void gpuThread(void *, wait_result_t) {
     unsigned recover = 1u;
@@ -1951,7 +1885,6 @@ void gpuThread(void *, wait_result_t) {
             metal();
             IOLog("Q706fGpu: %s\n", native_gpu_rows[kRowMetal]);
         }
-        runWcDiagOnce();
         native_gpu_step = 99;
         heartbeat();
     }
@@ -2956,19 +2889,12 @@ extern "C" int q706f_gpu_3d_test(char *out, size_t cap) {
         words[n++] = static_cast<uint32_t>(ibIova >> 32);
         words[n++] = 0x00000006u;
 
-        // Flush CCU Color + UCHE to DRAM + Wait
+        // Flush CCU Color to DRAM + Wait (matches proven gpu.a2d flush sequence)
         pushPkt7(0x46u, 4u);
         words[n++] = 0x0000001Du; // PC_CCU_FLUSH_COLOR_TS
         words[n++] = static_cast<uint32_t>(tsIova & 0xFFFFFFFFULL);
         words[n++] = static_cast<uint32_t>(tsIova >> 32);
         words[n++] = tsVal;
-        pushPkt7(0x12u, 0u);
-        pushPkt7(0x26u, 0u);
-        pushPkt7(0x46u, 4u);
-        words[n++] = 0x00000004u; // CACHE_FLUSH_TS
-        words[n++] = static_cast<uint32_t>(tsIova & 0xFFFFFFFFULL);
-        words[n++] = static_cast<uint32_t>(tsIova >> 32);
-        words[n++] = tsVal + 1u;
         pushPkt7(0x12u, 0u);
         pushPkt7(0x26u, 0u);
 
