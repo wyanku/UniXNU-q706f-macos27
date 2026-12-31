@@ -22,6 +22,16 @@ on:
         required: false
         default: "0000000079b25c1c"
         type: string
+      lab_user:
+        description: "Local macOS admin short name when skip_setup=true (auto-login seed)"
+        required: false
+        default: "mac"
+        type: string
+      lab_password:
+        description: "Local macOS admin password when skip_setup=true (change after first login)"
+        required: false
+        default: "mac"
+        type: string
 
 permissions:
   contents: read
@@ -46,6 +56,7 @@ jobs:
       UNIXNU_PAGE_SIZE: "4096"
       UNIXNU_GPU_BACKEND: "native"
       GPU_BACKEND: "native"
+      NATIVE_METAL_TIER2_ARGBUF: "0"
 
     steps:
       - name: Checkout Q706F device overlay repository
@@ -175,11 +186,12 @@ jobs:
                   return p[n] == '\\0' || p[n] == ' ';
               };
               const bool safe = has_arg("nm-a650-safe=1");
+              const bool opt_l3 = has_arg("nm-a650-l3=1");
               if (safe || has_arg("nm-a650-sysmem=1")) setenv("NATIVE_METAL_A650_GMEM", "0", 1);
               if (safe || has_arg("nm-a650-noubwc=1")) setenv("NATIVE_METAL_A650_PRIVATE_UBWC", "0", 1);
-              if (safe || has_arg("nm-a650-nolrz=1"))  setenv("NATIVE_METAL_A650_LRZ", "0", 1);
-              if (safe || has_arg("nm-a650-nosds=1"))  setenv("NATIVE_METAL_A650_NO_PSO_SDS", "1", 1);
-              if (safe || has_arg("nm-a650-not2=1"))   setenv("NATIVE_METAL_TIER2_ARGBUF", "0", 1);
+              if (!opt_l3 || safe || has_arg("nm-a650-nolrz=1"))  setenv("NATIVE_METAL_A650_LRZ", "0", 1);
+              if (!opt_l3 || safe || has_arg("nm-a650-nosds=1"))  setenv("NATIVE_METAL_A650_NO_PSO_SDS", "1", 1);
+              if (!opt_l3 || safe || has_arg("nm-a650-not2=1"))   setenv("NATIVE_METAL_TIER2_ARGBUF", "0", 1);
           }
           '''
           needle = "@interface NMV2FunctionReflection : MTLFunctionReflection"
@@ -273,6 +285,9 @@ jobs:
       - name: Build runtime (Data seed + NativeAdrenoMetalV2 GPU addon + trustcache) & xnu-12377 SW-PAC kernel
         id: kernel
         working-directory: unixnu
+        env:
+          UNIXNU_LAB_USER: ${{ inputs.lab_user || 'mac' }}
+          UNIXNU_LAB_PASSWORD: ${{ inputs.lab_password || 'mac' }}
         run: |
           set -euo pipefail
           ./unixnu build runtime kernel --init-data -D "${{ github.workspace }}/device" --os "$OS_FLAG" 2>&1 | tee "$RUNNER_TEMP/kernel.log"
