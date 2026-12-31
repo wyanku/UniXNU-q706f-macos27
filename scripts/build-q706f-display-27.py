@@ -1173,6 +1173,18 @@ public:
     record_hash(hprobe_src)
     print('PASS: TB-Q706F Goodix GT9916 SPI Touch + PM8150 Buttons + 334-slot IOHIDDevice staged')
 
+    # =========================================================================
+    # 7c. SM8250 TSENS v2 Thermal Monitor + EPSS Dynamic CPUFreq & L3 Boost
+    # =========================================================================
+    thm_src = src_dir / 'Q706fThermal.cpp'
+    thm_o = fp_dir / 'Q706fThermal.o'
+    thm_lo = fp_dir / 'Q706fThermal.late.o'
+    cxx(thm_src, thm_o, extra=('-I', str(src_dir)))
+    stage_late_init(thm_o, thm_lo, 'Q706fThermal.cpp')
+    objs.append(thm_lo)
+    record_hash(thm_src)
+    print('PASS: TB-Q706F SM8250 TSENS v2 + EPSS CPUFreq & L3 boost (Q706fThermal) staged')
+
     stubs_src = src_dir / 'Q706fDisplayStubs.c'
     stubs_o = fp_dir / 'Q706fDisplayStubs.o'
     cc(stubs_src, stubs_o)

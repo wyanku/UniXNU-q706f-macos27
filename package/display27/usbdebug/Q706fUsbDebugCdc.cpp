@@ -34,14 +34,19 @@ extern unsigned int vm_page_free_count;
 extern unsigned int vm_page_wire_count;
 extern unsigned int vm_page_active_count;
 
-/* Strongly defined by GpuProbe.cpp, Q706fDisplayProbe.cpp, NativeGOPPresenter.cpp, NativeLegacyDisplay.cpp, and input drivers */
+/* Strongly defined by GpuProbe.cpp, Q706fDisplayProbe.cpp, NativeGOPPresenter.cpp, NativeLegacyDisplay.cpp, Q706fThermal.cpp, ArmCpu.cpp, PipaSwPac.cpp, and input drivers */
 extern char native_gpu_rows[31][120];
 extern char q706f_gpu_tiling_row[120];
+extern char native_thermal_row[160];
 extern char native_touch_rows[3][120];
 extern char native_buttons_row[120];
 extern volatile uint32_t native_hid_stage;
 extern volatile int native_hid_load_status;
 extern volatile int native_hid_input_meta_status;
+extern volatile uint32_t armcpu_smp_requested, armcpu_smp_running, armcpu_spi_ipi_base;
+extern volatile uint64_t armcpu_ipi_sent, armcpu_ipi_interrupts;
+extern volatile uint32_t armcpu_core_timer[16];
+extern volatile uint64_t pipa_swpac_el0_traps, pipa_swpac_el1_traps, pipa_swpac_patched, pipa_swpac_fast_hits;
 extern volatile uint32_t native_gpu_step;
 extern volatile uint32_t native_legacy_stage;
 extern volatile uint64_t native_legacy_video_base;
@@ -678,6 +683,33 @@ static void dumpGpuToReply(TerminalSession &s) {
     }
     if (q706f_gpu_tiling_row[0]) {
         snprintf(buf, sizeof(buf), "[usb] GPU[TILE]: %.119s\r\n", q706f_gpu_tiling_row);
+        s.reply.writeStr(buf);
+    }
+    snprintf(buf, sizeof(buf),
+             "[usb] SMP: req=%u run=%u spi_base=%u ipi=%llu/%llu t=%u,%u,%u,%u,%u,%u,%u,%u\r\n",
+             static_cast<unsigned>(armcpu_smp_requested),
+             static_cast<unsigned>(armcpu_smp_running),
+             static_cast<unsigned>(armcpu_spi_ipi_base),
+             static_cast<unsigned long long>(armcpu_ipi_sent),
+             static_cast<unsigned long long>(armcpu_ipi_interrupts),
+             static_cast<unsigned>(armcpu_core_timer[0]),
+             static_cast<unsigned>(armcpu_core_timer[1]),
+             static_cast<unsigned>(armcpu_core_timer[2]),
+             static_cast<unsigned>(armcpu_core_timer[3]),
+             static_cast<unsigned>(armcpu_core_timer[4]),
+             static_cast<unsigned>(armcpu_core_timer[5]),
+             static_cast<unsigned>(armcpu_core_timer[6]),
+             static_cast<unsigned>(armcpu_core_timer[7]));
+    s.reply.writeStr(buf);
+    snprintf(buf, sizeof(buf),
+             "[usb] SWPAC: el0=%llu el1=%llu patched=%llu fast=%llu\r\n",
+             static_cast<unsigned long long>(pipa_swpac_el0_traps),
+             static_cast<unsigned long long>(pipa_swpac_el1_traps),
+             static_cast<unsigned long long>(pipa_swpac_patched),
+             static_cast<unsigned long long>(pipa_swpac_fast_hits));
+    s.reply.writeStr(buf);
+    if (native_thermal_row[0]) {
+        snprintf(buf, sizeof(buf), "[usb] THERMAL: %.159s\r\n", native_thermal_row);
         s.reply.writeStr(buf);
     }
     snprintf(buf, sizeof(buf), "[usb] HID: stage=%u load=0x%x meta=%d\r\n",

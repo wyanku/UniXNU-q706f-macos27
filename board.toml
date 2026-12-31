@@ -110,7 +110,7 @@ archives = [
   "build-corecrypto-14.py",
   "build-corecrypto-14.py --namespace",
   "component:ArmDTPlatform",
-  "component:ArmCpu",
+  "build-q706f-armcpu.py",
   "build-libpthread-kernel.py",
   "build-j716f-swpac.py",
   "build-j716f-storage-active.py",
@@ -119,6 +119,7 @@ archives = [
 ]
 
 [kernel.embedded_components]
+ArmCpu = "build-q706f-armcpu.py"
 RamBlock = "build-j716f-storage-active.py"
 GopFramebuffer = "build-q706f-display-27.py"
 AppleKeyStoreState = "build-q706f-display-27.py"
@@ -136,7 +137,6 @@ title = "TB-Q706F macOS 27.3 Desktop (26C5035r, SW-PAC)"
 # SM8250 counter runs at 19.2 MHz; timebase-hz=24000000 + timebase-user=1 scales by exact 5/4.
 # Stage-2 Graphical Desktop mode: omits -v and vc-text=1 so WindowServer owns the 2560x1600 GOP framebuffer.
 kernel_args = [
-  "serial=3",
   "debug=0x14e",
   "kt_fixed_zones=120",
   "-no_slto_panic",

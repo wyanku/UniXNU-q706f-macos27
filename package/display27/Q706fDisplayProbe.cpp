@@ -140,6 +140,7 @@ extern void j716f_usb_debug_probe(void);
 extern void q706f_software_aes_probe(void);
 extern void native_keystore_probe(void);
 extern void q706f_ethernet_probe(void);
+extern void pipa_thermal_probe(void);
 extern void pipa_usb_host_probe(void);
 extern void q706f_hid_input_probe(void);
 extern void q706f_buttons_probe(void);
@@ -412,6 +413,10 @@ void native_legacy_display_late_probe(void) {
     // 0b. Start bare-metal SM8250 DWC3 USB CDC-ACM live terminal + GSC1 PNG screenshot server
     //     (opt-in via j716f-usb=1; automatically yields if pipa-usb!=0).
     j716f_usb_debug_probe();
+
+    // 0c. Start SM8250 TSENS v2 thermal monitor + EPSS dynamic CPUFreq & L3 boost
+    //     (default ON Turbo 3.19 GHz / 2.42 GHz with active thermal clamp; disable via pipa-thermal=0).
+    pipa_thermal_probe();
 
     // 1. Register software IOAESAccelerator so AppleImage4 /defaults finishes matching cleanly.
     q706f_software_aes_probe();

@@ -53,8 +53,7 @@ void native_gpu_trace_record(uint32_t a, uint32_t b, uint64_t c, uint64_t d) {
 }
 
 // Strong zero defaults for optional board sensors referenced by GpuProbe.cpp
-// (native_touch_seq is now strongly defined by input/Q706fTouchState.cpp)
-volatile int32_t native_thermal_stats[16];
+// (native_touch_seq is defined by input/Q706fTouchState.cpp; native_thermal_stats by Q706fThermal.cpp)
 
 // Strong fallbacks for optional pipa boot-log export & DPU UBWC companion hooks
 // referenced via weak_import by NativeAdrenoPublish.cpp & NativeAdrenoUserClient.cpp
