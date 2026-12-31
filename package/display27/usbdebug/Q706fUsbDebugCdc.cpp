@@ -66,6 +66,8 @@ extern volatile uint64_t q706f_swap_surf_w, q706f_swap_surf_h, q706f_swap_surf_s
 extern volatile uint32_t q706f_swap_surf_fmt;
 extern int q706f_gpu_dump_3d_regs(char *out, size_t cap);
 extern int q706f_gpu_a2d_test(char *out, size_t cap);
+extern int q706f_gpu_dump_perf(char *out, size_t cap);
+extern int q706f_gpu_dump_last_ib(char *out, size_t cap);
 
 volatile uint32_t j716f_usb_stage = 0;
 volatile uint32_t j716f_usb_configured = 0;
@@ -745,9 +747,9 @@ static void handleCommand(TerminalSession &s, const char *raw) {
     if (strEq(raw, "ping")) {
         s.reply.writeStr("[usb] PONG TB-Q706F\r\n");
     } else if (strEq(raw, "features")) {
-        s.reply.writeStr("FEATURES: ping help status info uptime gpu gpu.regs gpu.a2d display fb.stats bootargs log replay log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot reboot.probe poweroff\r\n");
+        s.reply.writeStr("FEATURES: ping help status info uptime gpu gpu.regs gpu.a2d gpu.perf gpu.ib display fb.stats bootargs log replay log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot reboot.probe poweroff\r\n");
     } else if (strEq(raw, "help")) {
-        s.reply.writeStr("Commands: ping status gpu gpu.regs gpu.a2d display fb.stats bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|fastboot|bootloader|recovery|off] reboot.probe poweroff\r\n");
+        s.reply.writeStr("Commands: ping status gpu gpu.regs gpu.a2d gpu.perf gpu.ib display fb.stats bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|fastboot|bootloader|recovery|off] reboot.probe poweroff\r\n");
     } else if (strEq(raw, "info") || strEq(raw, "uptime") || strEq(raw, "status")) {
         const uint64_t ms = nowMs();
         snprintf(buf, sizeof(buf),
@@ -769,6 +771,12 @@ static void handleCommand(TerminalSession &s, const char *raw) {
     } else if (strEq(raw, "gpu.a2d")) {
         static char a2dBuf[512];
         if (q706f_gpu_a2d_test(a2dBuf, sizeof(a2dBuf)) > 0) s.reply.writeStr(a2dBuf);
+    } else if (strEq(raw, "gpu.perf")) {
+        static char perfBuf[2048];
+        if (q706f_gpu_dump_perf(perfBuf, sizeof(perfBuf)) > 0) s.reply.writeStr(perfBuf);
+    } else if (strEq(raw, "gpu.ib")) {
+        static char ibBuf[4096];
+        if (q706f_gpu_dump_last_ib(ibBuf, sizeof(ibBuf)) > 0) s.reply.writeStr(ibBuf);
     } else if (strEq(raw, "fb.stats")) {
         dumpFbStatsToReply(s);
     } else if (strEq(raw, "bootargs")) {

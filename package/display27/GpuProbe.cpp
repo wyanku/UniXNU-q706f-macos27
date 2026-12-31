@@ -717,6 +717,18 @@ void hwInit() {
     gw(0x98D, 1);                                                       // CP_AHB_CNTL: error response
     gw(0x500, 1);                                                       // RBBM_PERFCTR_CNTL
     gw(0x8D0, 0);                                                       // CP_PERFCTR_CP_SEL(0): PERF_CP_ALWAYS_COUNT
+    // Stage-3g: arm A650 3D pipeline performance counters across PC -> VFD -> HLSQ -> SP -> TSE -> RAS -> RB -> CCU -> UCHE.
+    gw(0x9E34, 30); gw(0x9E35, 26); gw(0x9E36, 22); gw(0x9E37, 19);     // PC: 3D_DRAWCALLS, VS_INVOCATIONS, IA_PRIMITIVES, LIVE_PRIM
+    gw(0x9E38, 18); gw(0x9E39, 0);                                      // PC: DEAD_PRIM, BUSY_CYCLES
+    gw(0xA610, 0);  gw(0xA611, 17);                                     // VFD: BUSY_CYCLES, TOTAL_VERTICES
+    gw(0xBE10, 0);  gw(0xBE11, 3);                                      // HLSQ: BUSY_CYCLES, STALL_SP_FS
+    gw(0x8610, 6);  gw(0x8611, 8);  gw(0x8612, 9);  gw(0x8613, 14);     // TSE: INPUT_PRIM, TRIVIAL_REJ, CLIPPED, OUTPUT_VISIBLE
+    gw(0x8614, 0);  gw(0x8615, 1);                                      // RAS: BUSY_CYCLES, SUPERTILE_ACTIVE
+    gw(0xAE10, 0);  gw(0xAE11, 1);  gw(0xAE12, 35); gw(0xAE13, 36);     // SP: BUSY, ALU_WORKING, VS_FULL_ALU, VS_HALF_ALU
+    gw(0xAE14, 40); gw(0xAE15, 41); gw(0xAE16, 10); gw(0xAE17, 12);     // SP: FS_FULL_ALU, FS_HALF_ALU, FS_WAVE, VS_WAVE
+    gw(0x8E10, 0);  gw(0x8E11, 43);                                     // RB: BUSY_CYCLES, COLOR_PIX_TILES
+    gw(0x8E18, 0);  gw(0x8E19, 5);                                      // CCU: BUSY_CYCLES, COLOR_BLOCKS
+    gw(0x0E1C, 0);                                                      // UCHE: BUSY_CYCLES
     // a6xx_set_ubwc_config for the A650: hbb_lo 3 (highest bank bit 16, DTS qcom,highest-bank-bit), amsbc 1, rgb565 predicator 1,
     // uavflagprd_inv 2, min_acc_len 0, ubwc_mode 0.
     gw(0x8E08, 0x816); gw(0xB604, 0x6); gw(0xAE02, 0x26);               // RB, TPL1, SP _NC_MODE_CNTL
@@ -2276,4 +2288,168 @@ extern "C" int q706f_gpu_a2d_test(char *out, size_t cap) {
                     dstCpu[0], dstCpu[1], dstCpu[2], dstCpu[3],
                     dram0, dram1, tsCpu[0],
                     gpuRead(0x0210u), gpuRead(0x0821u), gpuRead(0x0201u), cb0Fsr);
+}
+
+extern "C" int q706f_gpu_dump_perf(char *out, size_t cap) {
+    if (!out || cap == 0u) return -1;
+    out[0] = '\0';
+    if (!gVa[GPB_WIN_GPU]) {
+        return snprintf(out, cap, "[usb] PERF: GPU MMIO not mapped\r\n");
+    }
+    auto rdCtr = [](uint32_t base, unsigned idx) -> uint64_t {
+        const uint32_t loReg = base + idx * 2u;
+        const uint32_t hiReg = loReg + 1u;
+        uint32_t hi1 = gpuRead(hiReg);
+        uint32_t lo  = gpuRead(loReg);
+        uint32_t hi2 = gpuRead(hiReg);
+        if (hi2 != hi1) lo = gpuRead(loReg);
+        return (static_cast<uint64_t>(hi2) << 32) | lo;
+    };
+    size_t pos = 0u;
+    auto adv = [&](int n) {
+        if (n > 0 && pos + 1u < cap) {
+            const size_t avail = cap - pos;
+            pos += (static_cast<size_t>(n) < avail) ? static_cast<size_t>(n) : (avail - 1u);
+        }
+    };
+    adv(snprintf(out + pos, cap - pos,
+        "[usb] PERF.CTL: cntl=%x cp_always=%llu pc_sel=%u/%u tse_sel=%u/%u sp_sel=%u/%u rb_sel=%u/%u\r\n",
+        gpuRead(0x0500u), static_cast<unsigned long long>(rdCtr(0x0400u, 0u)),
+        gpuRead(0x9E34u), gpuRead(0x9E35u), gpuRead(0x8610u), gpuRead(0x8613u),
+        gpuRead(0xAE12u), gpuRead(0xAE14u), gpuRead(0x8E10u), gpuRead(0x8E11u)));
+    adv(snprintf(out + pos, cap - pos,
+        "[usb] PERF.PC:  draws=%llu vs_inv=%llu ia_prim=%llu live=%llu dead=%llu busy=%llu\r\n",
+        static_cast<unsigned long long>(rdCtr(0x0424u, 0u)),
+        static_cast<unsigned long long>(rdCtr(0x0424u, 1u)),
+        static_cast<unsigned long long>(rdCtr(0x0424u, 2u)),
+        static_cast<unsigned long long>(rdCtr(0x0424u, 3u)),
+        static_cast<unsigned long long>(rdCtr(0x0424u, 4u)),
+        static_cast<unsigned long long>(rdCtr(0x0424u, 5u))));
+    adv(snprintf(out + pos, cap - pos,
+        "[usb] PERF.VFD: busy=%llu verts=%llu | HLSQ: busy=%llu stall_fs=%llu | UCHE: busy=%llu\r\n",
+        static_cast<unsigned long long>(rdCtr(0x0434u, 0u)),
+        static_cast<unsigned long long>(rdCtr(0x0434u, 1u)),
+        static_cast<unsigned long long>(rdCtr(0x0444u, 0u)),
+        static_cast<unsigned long long>(rdCtr(0x0444u, 1u)),
+        static_cast<unsigned long long>(rdCtr(0x0476u, 0u))));
+    adv(snprintf(out + pos, cap - pos,
+        "[usb] PERF.TSE: in=%llu triv_rej=%llu clipped=%llu out_vis=%llu | RAS: busy=%llu stile=%llu\r\n",
+        static_cast<unsigned long long>(rdCtr(0x0466u, 0u)),
+        static_cast<unsigned long long>(rdCtr(0x0466u, 1u)),
+        static_cast<unsigned long long>(rdCtr(0x0466u, 2u)),
+        static_cast<unsigned long long>(rdCtr(0x0466u, 3u)),
+        static_cast<unsigned long long>(rdCtr(0x046Eu, 0u)),
+        static_cast<unsigned long long>(rdCtr(0x046Eu, 1u))));
+    adv(snprintf(out + pos, cap - pos,
+        "[usb] PERF.SP:  busy=%llu alu=%llu vs_f=%llu vs_h=%llu fs_f=%llu fs_h=%llu fs_w=%llu vs_w=%llu\r\n",
+        static_cast<unsigned long long>(rdCtr(0x04A6u, 0u)),
+        static_cast<unsigned long long>(rdCtr(0x04A6u, 1u)),
+        static_cast<unsigned long long>(rdCtr(0x04A6u, 2u)),
+        static_cast<unsigned long long>(rdCtr(0x04A6u, 3u)),
+        static_cast<unsigned long long>(rdCtr(0x04A6u, 4u)),
+        static_cast<unsigned long long>(rdCtr(0x04A6u, 5u)),
+        static_cast<unsigned long long>(rdCtr(0x04A6u, 6u)),
+        static_cast<unsigned long long>(rdCtr(0x04A6u, 7u))));
+    adv(snprintf(out + pos, cap - pos,
+        "[usb] PERF.RB:  busy=%llu pix_tiles=%llu | CCU: busy=%llu color_blks=%llu\r\n",
+        static_cast<unsigned long long>(rdCtr(0x04D6u, 0u)),
+        static_cast<unsigned long long>(rdCtr(0x04D6u, 1u)),
+        static_cast<unsigned long long>(rdCtr(0x045Cu, 0u)),
+        static_cast<unsigned long long>(rdCtr(0x045Cu, 1u))));
+    auto r64 = [](uint32_t reg) -> uint64_t {
+        return static_cast<uint64_t>(gpuRead(reg)) | (static_cast<uint64_t>(gpuRead(reg + 1u)) << 32);
+    };
+    adv(snprintf(out + pos, cap - pos,
+        "[usb] PERF.PIPE: pc_cntl=%08x rb_ps_cntl=%08x bl0=%012llx bl1=%012llx hbl0=%012llx hbl1=%012llx vfd_i0=%08x/%08x\r\n",
+        gpuRead(0x9B00u), gpuRead(0x880Bu),
+        static_cast<unsigned long long>(r64(0xAB10u)), static_cast<unsigned long long>(r64(0xAB12u)),
+        static_cast<unsigned long long>(r64(0xBB20u)), static_cast<unsigned long long>(r64(0xBB22u)),
+        gpuRead(0xA090u), gpuRead(0xA091u)));
+    return static_cast<int>(pos);
+}
+
+extern "C" int q706f_gpu_dump_last_ib(char *out, size_t cap) {
+    if (!out || cap == 0u) return -1;
+    out[0] = '\0';
+    if (!gVa[GPB_WIN_GPU] || !gNbCpu[1] || gNb[1].bytes < 4096u) {
+        return snprintf(out, cap, "[usb] IB: not ready\r\n");
+    }
+    size_t pos = 0u;
+    auto adv = [&](int n) {
+        if (n > 0 && pos + 1u < cap) {
+            const size_t avail = cap - pos;
+            pos += (static_cast<size_t>(n) < avail) ? static_cast<size_t>(n) : (avail - 1u);
+        }
+    };
+    const uint32_t rptr = gpuRead(0x0806u);
+    const uint32_t wptr = gpuRead(0x0807u);
+    const uint64_t ib1Cur = static_cast<uint64_t>(gpuRead(0x0928u)) | (static_cast<uint64_t>(gpuRead(0x0929u)) << 32);
+    const uint32_t ib1Rem = gpuRead(0x092Au);
+    const uint64_t ib2Cur = static_cast<uint64_t>(gpuRead(0x092Bu)) | (static_cast<uint64_t>(gpuRead(0x092Cu)) << 32);
+    const uint32_t ib2Rem = gpuRead(0x092Du);
+    adv(snprintf(out + pos, cap - pos,
+        "[usb] IB.HDR: rptr=%x wptr=%x ib1=%012llx+%x ib2=%012llx+%x\r\n",
+        rptr, wptr, static_cast<unsigned long long>(ib1Cur), ib1Rem,
+        static_cast<unsigned long long>(ib2Cur), ib2Rem));
+
+    // Scan ring buffer backwards from rptr to locate the most recent CP_INDIRECT_BUFFER (Type7 op=0x3f, cnt=3) packets.
+    const uint32_t ringDwords = static_cast<uint32_t>(gNb[1].bytes / 4u);
+    const volatile uint32_t *rb = reinterpret_cast<const volatile uint32_t *>(gNbCpu[1]);
+    uint64_t foundIova[6] = {};
+    uint32_t foundDwords[6] = {};
+    unsigned foundCount = 0u;
+    const uint32_t scanLimit = (ringDwords < 4096u) ? ringDwords : 4096u;
+    for (uint32_t back = 4u; back < scanLimit && foundCount < 6u; ++back) {
+        const uint32_t idx = (rptr + ringDwords - back) % ringDwords;
+        const uint32_t hdr = rb[idx];
+        if ((hdr >> 28) == 7u && ((hdr >> 16) & 0x7Fu) == 0x3Fu && (hdr & 0x7FFFu) == 3u) {
+            const uint32_t lo = rb[(idx + 1u) % ringDwords];
+            const uint32_t hi = rb[(idx + 2u) % ringDwords];
+            const uint32_t dw = rb[(idx + 3u) % ringDwords];
+            const uint64_t addr = static_cast<uint64_t>(lo) | (static_cast<uint64_t>(hi) << 32);
+            if ((addr & 3ULL) == 0ULL && addr >= 0x04000000ULL && addr < 0x80000000ULL && dw > 0u && dw <= 0x100000u) {
+                foundIova[foundCount] = addr;
+                foundDwords[foundCount] = dw;
+                ++foundCount;
+            }
+        }
+    }
+    adv(snprintf(out + pos, cap - pos, "[usb] IB.RING: found=%u", foundCount));
+    for (unsigned i = 0u; i < foundCount; ++i) {
+        adv(snprintf(out + pos, cap - pos, " [%u]=%012llx(%u)", i,
+                     static_cast<unsigned long long>(foundIova[i]), foundDwords[i]));
+    }
+    adv(snprintf(out + pos, cap - pos, "\r\n"));
+
+    auto dumpRange = [&](const char *tag, uint64_t baseIova, uint32_t startDw, uint32_t countDw) {
+        for (uint32_t off = 0u; off < countDw; off += 8u) {
+            uint32_t w[8] = {};
+            unsigned ok = 0u;
+            const uint32_t chunk = (countDw - off < 8u) ? (countDw - off) : 8u;
+            for (unsigned k = 0u; k < chunk; ++k) {
+                uint64_t pa = 0ULL;
+                const uint64_t va = baseIova + static_cast<uint64_t>(startDw + off + k) * 4ULL;
+                if (smmuWalkCb0(va, &pa, nullptr, nullptr) && dramRead32(pa, &w[k]) == 0) ++ok;
+                else w[k] = 0xBAD00000u;
+            }
+            adv(snprintf(out + pos, cap - pos,
+                "[usb] %s+%04x(%u): %08x %08x %08x %08x %08x %08x %08x %08x\r\n",
+                tag, startDw + off, ok, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]));
+        }
+    };
+
+    if (foundCount > 0u) {
+        const uint64_t iova = foundIova[0];
+        const uint32_t dw = foundDwords[0];
+        if (dw <= 128u) {
+            dumpRange("IB1", iova, 0u, dw);
+        } else {
+            dumpRange("IB1", iova, 0u, 64u);
+            dumpRange("IB1T", iova, dw - 64u, 64u);
+        }
+    }
+    if (ib2Cur >= 0x04000080ULL && ib2Cur < 0x80000000ULL && (ib2Cur & 3ULL) == 0ULL) {
+        dumpRange("IB2T", ib2Cur - 128ULL, 0u, 32u);
+    }
+    return static_cast<int>(pos);
 }
