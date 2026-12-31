@@ -217,23 +217,11 @@ void native_legacy_swap_validation_observed(bool accepted, unsigned reason, cons
     native_legacy_swap_surface = (uintptr_t)surface;
     if (accepted && surface) {
         OSObject *surf = const_cast<OSObject *>(reinterpret_cast<const OSObject *>(surface));
-        const uint64_t sw = native_legacy_surface_width(surf);
-        const uint64_t sh = native_legacy_surface_height(surf);
-        const uint64_t st = native_legacy_surface_stride(surf);
-        q706f_swap_surf_w = sw;
-        q706f_swap_surf_h = sh;
-        q706f_swap_surf_stride = st;
+        q706f_swap_surf_w = native_legacy_surface_width(surf);
+        q706f_swap_surf_h = native_legacy_surface_height(surf);
+        q706f_swap_surf_stride = native_legacy_surface_stride(surf);
         q706f_swap_surf_alloc = native_legacy_surface_allocation(surf);
         q706f_swap_surf_fmt = native_legacy_surface_format(surf);
-        if (IOMemoryDescriptor *md = native_legacy_surface_descriptor(surf)) {
-            const uint64_t pa0 = md->getPhysicalSegment(0, nullptr);
-            if (pa0) q706f_swap_surf_pa0 = pa0;
-            const uint64_t midOff = (sh / 2u) * st;
-            if (midOff < md->getLength()) {
-                const uint64_t paM = md->getPhysicalSegment(midOff, nullptr);
-                if (paM) q706f_swap_surf_pa_mid = paM;
-            }
-        }
     }
 }
 

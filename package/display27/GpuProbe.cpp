@@ -2064,12 +2064,12 @@ extern "C" int q706f_gpu_dump_3d_regs(char *out, size_t cap) {
         }
     };
 
-    const uint32_t rbCntl = gpuRead(0x8800u), rbRender = gpuRead(0x8801u), rbComp = gpuRead(0x8809u);
-    const uint32_t rbWinOff = gpuRead(0x880Au), rbPsMask = gpuRead(0x880Du), rbCcu = gpuRead(0x8E07u);
-    const uint32_t rbDepth = gpuRead(0x8870u);
+    const uint32_t rbCntl = gpuRead(0x8800u), rbRender = gpuRead(0x8801u), rbInterp = gpuRead(0x8809u);
+    const uint32_t rbWinOff = gpuRead(0x880Au), rbMrtCntl = gpuRead(0x880Cu), rbPsMask = gpuRead(0x880Du);
+    const uint32_t rbCcu = gpuRead(0x8E07u), rbDepth = gpuRead(0x8871u), rbStencil = gpuRead(0x8880u);
     advance(snprintf(out + pos, cap - pos,
-        "[usb] REGS.RB: cntl=%08x render=%08x comp=%08x winoff=%08x psmask=%08x ccu=%08x depth=%08x\r\n",
-        rbCntl, rbRender, rbComp, rbWinOff, rbPsMask, rbCcu, rbDepth));
+        "[usb] REGS.RB: cntl=%08x render=%08x interp=%08x winoff=%08x mrt=%x psmask=%08x ccu=%08x z=%08x s=%08x\r\n",
+        rbCntl, rbRender, rbInterp, rbWinOff, rbMrtCntl, rbPsMask, rbCcu, rbDepth, rbStencil));
 
     const uint32_t mCtrl = gpuRead(0x8820u), mBlend = gpuRead(0x8821u), mInfo = gpuRead(0x8822u);
     const uint32_t mPitch = gpuRead(0x8823u), mAPitch = gpuRead(0x8824u);
@@ -2081,9 +2081,11 @@ extern "C" int q706f_gpu_dump_3d_regs(char *out, size_t cap) {
         mCtrl, mBlend, mInfo, mPitch, mAPitch, static_cast<unsigned long long>(mBase), mGmem));
 
     advance(snprintf(out + pos, cap - pos,
-        "[usb] REGS.GRAS: sc=%08x bin=%08x win_sc=%08x/%08x scr_sc=%08x/%08x vp0=%08x/%08x/%08x/%08x\r\n",
-        gpuRead(0x80A0u), gpuRead(0x80A1u), gpuRead(0x80F0u), gpuRead(0x80F1u),
-        gpuRead(0x8004u), gpuRead(0x8005u),
+        "[usb] REGS.GRAS: su=%08x sc=%08x bin=%08x win_sc=%08x/%08x scr_sc0=%08x/%08x vp_sc0=%08x/%08x vp0=%08x/%08x/%08x/%08x\r\n",
+        gpuRead(0x8090u), gpuRead(0x80A0u), gpuRead(0x80A1u),
+        gpuRead(0x80F0u), gpuRead(0x80F1u),
+        gpuRead(0x80B0u), gpuRead(0x80B1u),
+        gpuRead(0x80D0u), gpuRead(0x80D1u),
         gpuRead(0x8010u), gpuRead(0x8011u), gpuRead(0x8012u), gpuRead(0x8013u)));
 
     const uint64_t vsBase = static_cast<uint64_t>(gpuRead(0xA81Cu)) |
@@ -2091,10 +2093,15 @@ extern "C" int q706f_gpu_dump_3d_regs(char *out, size_t cap) {
     const uint64_t psBase = static_cast<uint64_t>(gpuRead(0xA983u)) |
                             (static_cast<uint64_t>(gpuRead(0xA984u)) << 32);
     advance(snprintf(out + pos, cap - pos,
-        "[usb] REGS.SP: vs=%08x@%012llx ps=%08x@%012llx sp_bl=%08x hlsq_vs=%08x hlsq_fs=%08x vfd0=%08x\r\n",
+        "[usb] REGS.SP: vs=%08x@%012llx ps=%08x@%012llx sp_bl=%08x hlsq=%08x/%08x vfd0=%08x vpc=%08x pc=%08x\r\n",
         gpuRead(0xA800u), static_cast<unsigned long long>(vsBase),
         gpuRead(0xA980u), static_cast<unsigned long long>(psBase),
-        gpuRead(0xA989u), gpuRead(0xB800u), gpuRead(0xBB10u), gpuRead(0xA000u)));
+        gpuRead(0xA989u), gpuRead(0xB800u), gpuRead(0xBB10u), gpuRead(0xA000u),
+        gpuRead(0x9100u), gpuRead(0x9800u)));
+    advance(snprintf(out + pos, cap - pos,
+        "[usb] REGS.SPOUT: mask=%08x cntl=%08x mrt=%x out0=%08x fmt0=%08x vs_sz=%x ps_exec=%x\r\n",
+        gpuRead(0xA98Bu), gpuRead(0xA98Cu), gpuRead(0xA98Du),
+        gpuRead(0xA98Eu), gpuRead(0xA996u), gpuRead(0xA824u), gpuRead(0xA982u)));
 
     uint32_t sptpSt = 0xDEADBEEFu, sptpClk = 0xDEADBEEFu, gxGdscr = 0xDEADBEEFu;
     (void)gmuRead(nullptr, A650GmuCore, 0x50d0u * 4u, &sptpSt);
@@ -2117,42 +2124,62 @@ extern "C" int q706f_gpu_dump_3d_regs(char *out, size_t cap) {
             static_cast<unsigned long long>(ttbr0),
             smmuRead(bank0 + 0x30u), smmuRead(bank0 + 0x38u), smmuRead(bank0 + 0x58u)));
 
-        uint64_t spPa = 0ULL, spPte = 0ULL;
-        int spLvl = -1;
-        const bool spOk = gNb[4].iova ? smmuWalkCb0(gNb[4].iova, &spPa, &spPte, &spLvl) : false;
-        advance(snprintf(out + pos, cap - pos,
-            "[usb] WALK.SCRATCH: iova=%012llx ok=%u lvl=%d pte=%016llx pa=%012llx expect=%012llx\r\n",
-            static_cast<unsigned long long>(gNb[4].iova), spOk ? 1u : 0u, spLvl,
-            static_cast<unsigned long long>(spPte),
-            static_cast<unsigned long long>(spPa),
-            static_cast<unsigned long long>(gNb[4].physical)));
+        uint64_t shPa = 0ULL, shPte = 0ULL;
+        int shLvl = -1;
+        if (vsBase && smmuWalkCb0(vsBase, &shPa, &shPte, &shLvl)) {
+            uint32_t sw[4] = {};
+            for (unsigned i = 0u; i < 4u; ++i) (void)dramRead32(shPa + i * 4ULL, &sw[i]);
+            advance(snprintf(out + pos, cap - pos,
+                "[usb] WALK.VS: pa=%012llx code=%08x %08x %08x %08x\r\n",
+                static_cast<unsigned long long>(shPa), sw[0], sw[1], sw[2], sw[3]));
+        }
+        if (psBase && smmuWalkCb0(psBase, &shPa, &shPte, &shLvl)) {
+            uint32_t sw[4] = {};
+            for (unsigned i = 0u; i < 4u; ++i) (void)dramRead32(shPa + i * 4ULL, &sw[i]);
+            advance(snprintf(out + pos, cap - pos,
+                "[usb] WALK.PS: pa=%012llx code=%08x %08x %08x %08x\r\n",
+                static_cast<unsigned long long>(shPa), sw[0], sw[1], sw[2], sw[3]));
+        }
 
         if (mBase) {
-            uint64_t pa0 = 0ULL, pte0 = 0ULL, paM = 0ULL, pteM = 0ULL;
-            int lvl0 = -1, lvlM = -1;
-            const bool ok0 = smmuWalkCb0(mBase, &pa0, &pte0, &lvl0);
-            uint32_t w0[4] = {};
-            if (ok0) {
-                for (unsigned i = 0u; i < 4u; ++i) (void)dramRead32(pa0 + i * 4ULL, &w0[i]);
-            }
-            advance(snprintf(out + pos, cap - pos,
-                "[usb] WALK.MRT0: iova=%012llx ok=%u lvl=%d pte=%016llx pa=%012llx dram=%08x %08x %08x %08x\r\n",
-                static_cast<unsigned long long>(mBase), ok0 ? 1u : 0u, lvl0,
-                static_cast<unsigned long long>(pte0), static_cast<unsigned long long>(pa0),
-                w0[0], w0[1], w0[2], w0[3]));
-
             const uint64_t pitchBytes = static_cast<uint64_t>(mPitch & 0xFFFFu) << 6;
-            const uint64_t midOff = (pitchBytes >= 256u && pitchBytes <= 65536u) ? (pitchBytes * 800ULL) : 0x100000ULL;
-            const bool okM = smmuWalkCb0(mBase + midOff, &paM, &pteM, &lvlM);
-            uint32_t wM[4] = {};
-            if (okM) {
-                for (unsigned i = 0u; i < 4u; ++i) (void)dramRead32(paM + i * 4ULL, &wM[i]);
+            const uint64_t sliceBytes = static_cast<uint64_t>(mAPitch & 0x1FFFFFFFu) << 6;
+            uint32_t gridOk = 0u, nzAll = 0u, nzRgb = 0u, alphaFf = 0u;
+            uint32_t firstX = 0u, firstY = 0u, firstPx = 0u;
+            const uint32_t rows = (pitchBytes >= 256u && sliceBytes >= pitchBytes)
+                                      ? static_cast<uint32_t>(sliceBytes / pitchBytes)
+                                      : 1600u;
+            const uint32_t maxRow = (rows > 1600u) ? 1600u : rows;
+            const uint32_t rowStep = (maxRow >= 16u) ? (maxRow / 16u) : 1u;
+            const uint32_t colBytes = (pitchBytes >= 64u) ? static_cast<uint32_t>(pitchBytes) : 10240u;
+            const uint32_t colStep = (colBytes / 16u) & ~3u;
+            for (uint32_t gy = 0u; gy < 16u; ++gy) {
+                const uint32_t y = gy * rowStep;
+                for (uint32_t gx = 0u; gx < 16u; ++gx) {
+                    const uint32_t xOff = gx * colStep;
+                    const uint64_t iova = mBase + static_cast<uint64_t>(y) * pitchBytes + xOff;
+                    uint64_t pa = 0ULL;
+                    if (smmuWalkCb0(iova, &pa, nullptr, nullptr)) {
+                        uint32_t px = 0u;
+                        if (dramRead32(pa, &px) == 0) {
+                            ++gridOk;
+                            if (px != 0u) {
+                                ++nzAll;
+                                if (!firstPx) { firstX = xOff / 4u; firstY = y; firstPx = px; }
+                            }
+                            if ((px & 0x00FFFFFFu) != 0u) ++nzRgb;
+                            if ((px >> 24) == 0xFFu) ++alphaFf;
+                        }
+                    }
+                }
             }
+            uint64_t pa0 = 0ULL, pte0 = 0ULL;
+            int lvl0 = -1;
+            const bool ok0 = smmuWalkCb0(mBase, &pa0, &pte0, &lvl0);
             advance(snprintf(out + pos, cap - pos,
-                "[usb] WALK.MRT0_MID: iova=%012llx ok=%u lvl=%d pte=%016llx pa=%012llx dram=%08x %08x %08x %08x\r\n",
-                static_cast<unsigned long long>(mBase + midOff), okM ? 1u : 0u, lvlM,
-                static_cast<unsigned long long>(pteM), static_cast<unsigned long long>(paM),
-                wM[0], wM[1], wM[2], wM[3]));
+                "[usb] WALK.MRT0_GRID: base=%012llx pa0=%012llx(ok=%u pte=%016llx) grid=%u/256 nz_all=%u nz_rgb=%u alpha_ff=%u first=(%u,%u)=%08x\r\n",
+                static_cast<unsigned long long>(mBase), static_cast<unsigned long long>(pa0), ok0 ? 1u : 0u,
+                static_cast<unsigned long long>(pte0), gridOk, nzAll, nzRgb, alphaFf, firstX, firstY, firstPx));
         }
     }
     return static_cast<int>(pos);

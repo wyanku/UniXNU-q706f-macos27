@@ -764,7 +764,7 @@ static void handleCommand(TerminalSession &s, const char *raw) {
     } else if (strEq(raw, "gpu")) {
         dumpGpuToReply(s);
     } else if (strEq(raw, "gpu.regs")) {
-        static char regBuf[2048];
+        static char regBuf[3072];
         if (q706f_gpu_dump_3d_regs(regBuf, sizeof(regBuf)) > 0) s.reply.writeStr(regBuf);
     } else if (strEq(raw, "gpu.a2d")) {
         static char a2dBuf[512];
