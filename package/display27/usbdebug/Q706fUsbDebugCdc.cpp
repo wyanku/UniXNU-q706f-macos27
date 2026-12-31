@@ -68,6 +68,10 @@ extern int q706f_gpu_dump_3d_regs(char *out, size_t cap);
 extern int q706f_gpu_a2d_test(char *out, size_t cap);
 extern int q706f_gpu_dump_perf(char *out, size_t cap);
 extern int q706f_gpu_dump_last_ib(char *out, size_t cap);
+extern int q706f_gpu_peek(char *out, size_t cap);
+extern int q706f_gpu_reg_read(uint32_t reg, uint32_t count, char *out, size_t cap);
+extern int q706f_gpu_reg_write(uint32_t reg, uint32_t val, char *out, size_t cap);
+extern int q706f_gpu_iova_dump(uint64_t iova, uint32_t count, char *out, size_t cap);
 
 volatile uint32_t j716f_usb_stage = 0;
 volatile uint32_t j716f_usb_configured = 0;
@@ -739,6 +743,26 @@ static void dumpFbStatsToReply(TerminalSession &s) {
     s.reply.writeStr(buf);
 }
 
+static uint64_t parseHex64(const char *&p, bool *ok) {
+    while (*p == ' ' || *p == '\t') ++p;
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) p += 2;
+    uint64_t v = 0ULL;
+    bool any = false;
+    for (;;) {
+        const char c = *p;
+        uint64_t d = 0ULL;
+        if (c >= '0' && c <= '9') d = static_cast<uint64_t>(c - '0');
+        else if (c >= 'a' && c <= 'f') d = static_cast<uint64_t>(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') d = static_cast<uint64_t>(c - 'A' + 10);
+        else break;
+        v = (v << 4) | d;
+        any = true;
+        ++p;
+    }
+    if (ok) *ok = any;
+    return v;
+}
+
 static void handleCommand(TerminalSession &s, const char *raw) {
     while (*raw == ' ' || *raw == '\t') ++raw;
     if (!*raw) return;
@@ -747,9 +771,9 @@ static void handleCommand(TerminalSession &s, const char *raw) {
     if (strEq(raw, "ping")) {
         s.reply.writeStr("[usb] PONG TB-Q706F\r\n");
     } else if (strEq(raw, "features")) {
-        s.reply.writeStr("FEATURES: ping help status info uptime gpu gpu.regs gpu.a2d gpu.perf gpu.ib display fb.stats bootargs log replay log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot reboot.probe poweroff\r\n");
+        s.reply.writeStr("FEATURES: ping help status info uptime gpu gpu.regs gpu.a2d gpu.perf gpu.ib gpu.peek gpu.r gpu.w gpu.iova display fb.stats bootargs log replay log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot reboot.probe poweroff\r\n");
     } else if (strEq(raw, "help")) {
-        s.reply.writeStr("Commands: ping status gpu gpu.regs gpu.a2d gpu.perf gpu.ib display fb.stats bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|fastboot|bootloader|recovery|off] reboot.probe poweroff\r\n");
+        s.reply.writeStr("Commands: ping status gpu gpu.regs gpu.a2d gpu.perf gpu.ib gpu.peek gpu.r gpu.w gpu.iova display fb.stats bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|fastboot|bootloader|recovery|off] reboot.probe poweroff\r\n");
     } else if (strEq(raw, "info") || strEq(raw, "uptime") || strEq(raw, "status")) {
         const uint64_t ms = nowMs();
         snprintf(buf, sizeof(buf),
@@ -777,6 +801,36 @@ static void handleCommand(TerminalSession &s, const char *raw) {
     } else if (strEq(raw, "gpu.ib")) {
         static char ibBuf[4096];
         if (q706f_gpu_dump_last_ib(ibBuf, sizeof(ibBuf)) > 0) s.reply.writeStr(ibBuf);
+    } else if (strEq(raw, "gpu.peek")) {
+        static char peekBuf[2048];
+        if (q706f_gpu_peek(peekBuf, sizeof(peekBuf)) > 0) s.reply.writeStr(peekBuf);
+    } else if (strStarts(raw, "gpu.r ")) {
+        const char *p = raw + 6;
+        bool ok1 = false, ok2 = false;
+        const uint32_t reg = static_cast<uint32_t>(parseHex64(p, &ok1));
+        const uint32_t cnt = parseUint(p, &ok2);
+        if (ok1) {
+            static char rBuf[512];
+            if (q706f_gpu_reg_read(reg, ok2 ? cnt : 1u, rBuf, sizeof(rBuf)) > 0) s.reply.writeStr(rBuf);
+        }
+    } else if (strStarts(raw, "gpu.w ")) {
+        const char *p = raw + 6;
+        bool ok1 = false, ok2 = false;
+        const uint32_t reg = static_cast<uint32_t>(parseHex64(p, &ok1));
+        const uint32_t val = static_cast<uint32_t>(parseHex64(p, &ok2));
+        if (ok1 && ok2) {
+            static char wBuf[256];
+            if (q706f_gpu_reg_write(reg, val, wBuf, sizeof(wBuf)) > 0) s.reply.writeStr(wBuf);
+        }
+    } else if (strStarts(raw, "gpu.iova ")) {
+        const char *p = raw + 9;
+        bool ok1 = false, ok2 = false;
+        const uint64_t va = parseHex64(p, &ok1);
+        const uint32_t cnt = parseUint(p, &ok2);
+        if (ok1) {
+            static char iovaBuf[2048];
+            if (q706f_gpu_iova_dump(va, ok2 ? cnt : 16u, iovaBuf, sizeof(iovaBuf)) > 0) s.reply.writeStr(iovaBuf);
+        }
     } else if (strEq(raw, "fb.stats")) {
         dumpFbStatsToReply(s);
     } else if (strEq(raw, "bootargs")) {

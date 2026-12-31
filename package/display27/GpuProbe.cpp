@@ -571,7 +571,9 @@ bool gpuContext() {
     const size_t cap = sizeof native_gpu_rows[0];
     native_gpu_step = 110;
     native_adreno_smmu_coherent_walk = 0;
-    native_adreno_wc_enabled = 1;
+    unsigned wcOn = 1;
+    PE_parse_boot_argn("q706f-gpu-wc", &wcOn, sizeof wcOn);
+    native_adreno_wc_enabled = wcOn ? 1 : 0;
     unsigned writtenOwned = 1;
     PE_parse_boot_argn("q706f-gpu-wo-own", &writtenOwned, sizeof writtenOwned);
     native_adreno_written_imports_owned = writtenOwned ? 1 : 0;
@@ -2450,6 +2452,120 @@ extern "C" int q706f_gpu_dump_last_ib(char *out, size_t cap) {
     }
     if (ib2Cur >= 0x04000080ULL && ib2Cur < 0x80000000ULL && (ib2Cur & 3ULL) == 0ULL) {
         dumpRange("IB2T", ib2Cur - 128ULL, 0u, 32u);
+    }
+    return static_cast<int>(pos);
+}
+
+extern "C" int q706f_gpu_peek(char *out, size_t cap) {
+    if (!out || cap == 0u) return -1;
+    out[0] = '\0';
+    if (!gVa[GPB_WIN_GPU]) {
+        return snprintf(out, cap, "[usb] PEEK: GPU MMIO not mapped\r\n");
+    }
+    size_t pos = 0u;
+    auto adv = [&](int n) {
+        if (n > 0 && pos + 1u < cap) {
+            const size_t avail = cap - pos;
+            pos += (static_cast<size_t>(n) < avail) ? static_cast<size_t>(n) : (avail - 1u);
+        }
+    };
+    adv(snprintf(out + pos, cap - pos,
+        "[usb] PEEK.CL:  cl=%08x clip=%08x gb=%08x vp0=%08x/%08x/%08x/%08x/%08x/%08x zc=%08x/%08x lrz=%08x\r\n",
+        gpuRead(0x8000u), gpuRead(0x8001u), gpuRead(0x8006u),
+        gpuRead(0x8010u), gpuRead(0x8011u), gpuRead(0x8012u), gpuRead(0x8013u), gpuRead(0x8014u), gpuRead(0x8015u),
+        gpuRead(0x8070u), gpuRead(0x8071u), gpuRead(0x8100u)));
+    adv(snprintf(out + pos, cap - pos,
+        "[usb] PEEK.VPC: gs=%08x clip=%08x rast_st=%08x rast=%08x rot=%08x vs=%08x ps=%08x so_ovr=%08x pc_rst=%08x pc_dr=%08x pc=%08x pc_vs=%08x\r\n",
+        gpuRead(0x9100u), gpuRead(0x9101u), gpuRead(0x9107u), gpuRead(0x9108u),
+        gpuRead(0x9300u), gpuRead(0x9301u), gpuRead(0x9304u), gpuRead(0x9306u),
+        gpuRead(0x9980u), gpuRead(0x9981u), gpuRead(0x9B00u), gpuRead(0x9B01u)));
+    adv(snprintf(out + pos, cap - pos,
+        "[usb] PEEK.VS:  cntl0=%08x out_cntl=%08x out=%08x/%08x/%08x/%08x dst=%08x/%08x cfg=%08x isz=%08x hlsq_vs=%08x hlsq_fs=%08x upd=%08x\r\n",
+        gpuRead(0xA800u), gpuRead(0xA802u),
+        gpuRead(0xA803u), gpuRead(0xA804u), gpuRead(0xA805u), gpuRead(0xA806u),
+        gpuRead(0xA813u), gpuRead(0xA814u), gpuRead(0xA823u), gpuRead(0xA824u),
+        gpuRead(0xB800u), gpuRead(0xBB10u), gpuRead(0xBB08u)));
+    const uint64_t vb0 = static_cast<uint64_t>(gpuRead(0xA010u)) | (static_cast<uint64_t>(gpuRead(0xA011u)) << 32);
+    adv(snprintf(out + pos, cap - pos,
+        "[usb] PEEK.VFD: c0=%08x c1=%08x rm=%08x mode=%08x vb0=%012llx sz=%08x str=%08x f0=%08x/%08x f1=%08x/%08x d0=%08x/%08x/%08x\r\n",
+        gpuRead(0xA000u), gpuRead(0xA001u), gpuRead(0xA007u), gpuRead(0xA009u),
+        static_cast<unsigned long long>(vb0), gpuRead(0xA012u), gpuRead(0xA013u),
+        gpuRead(0xA090u), gpuRead(0xA091u), gpuRead(0xA092u), gpuRead(0xA093u),
+        gpuRead(0xA0D0u), gpuRead(0xA0D1u), gpuRead(0xA0D2u)));
+    return static_cast<int>(pos);
+}
+
+extern "C" int q706f_gpu_reg_read(uint32_t reg, uint32_t count, char *out, size_t cap) {
+    if (!out || cap == 0u) return -1;
+    out[0] = '\0';
+    if (!gVa[GPB_WIN_GPU]) return snprintf(out, cap, "[usb] GPUR: MMIO not mapped\r\n");
+    if (count == 0u) count = 1u;
+    if (count > 16u) count = 16u;
+    size_t pos = 0u;
+    auto adv = [&](int n) {
+        if (n > 0 && pos + 1u < cap) {
+            const size_t avail = cap - pos;
+            pos += (static_cast<size_t>(n) < avail) ? static_cast<size_t>(n) : (avail - 1u);
+        }
+    };
+    adv(snprintf(out + pos, cap - pos, "[usb] GPUR %04x(%u):", reg, count));
+    for (uint32_t i = 0u; i < count; ++i) {
+        if ((reg + i) * 4u >= GPB_GPU_WINDOW) break;
+        adv(snprintf(out + pos, cap - pos, " %08x", gpuRead(reg + i)));
+    }
+    adv(snprintf(out + pos, cap - pos, "\r\n"));
+    return static_cast<int>(pos);
+}
+
+extern "C" int q706f_gpu_reg_write(uint32_t reg, uint32_t val, char *out, size_t cap) {
+    if (!out || cap == 0u) return -1;
+    out[0] = '\0';
+    if (!gVa[GPB_WIN_GPU] || reg * 4u >= GPB_GPU_WINDOW) {
+        return snprintf(out, cap, "[usb] GPUW: bad reg %04x\r\n", reg);
+    }
+    const uint32_t before = gpuRead(reg);
+    gw(reg, val);
+    const uint32_t after = gpuRead(reg);
+    return snprintf(out, cap, "[usb] GPUW %04x: %08x -> %08x (wrote %08x)\r\n", reg, before, after, val);
+}
+
+extern "C" int q706f_gpu_iova_dump(uint64_t iova, uint32_t count, char *out, size_t cap) {
+    if (!out || cap == 0u) return -1;
+    out[0] = '\0';
+    if (!gSmmuMap) return snprintf(out, cap, "[usb] IOVA: SMMU not mapped\r\n");
+    iova &= ~3ULL;
+    if (count == 0u) count = 16u;
+    if (count > 64u) count = 64u;
+    size_t pos = 0u;
+    auto adv = [&](int n) {
+        if (n > 0 && pos + 1u < cap) {
+            const size_t avail = cap - pos;
+            pos += (static_cast<size_t>(n) < avail) ? static_cast<size_t>(n) : (avail - 1u);
+        }
+    };
+    uint64_t pa0 = 0ULL, pte0 = 0ULL;
+    int lvl0 = -1;
+    const bool ok0 = smmuWalkCb0(iova, &pa0, &pte0, &lvl0);
+    adv(snprintf(out + pos, cap - pos,
+        "[usb] IOVA.HDR: va=%012llx pa=%012llx ok=%u lvl=%d pte=%016llx n=%u\r\n",
+        static_cast<unsigned long long>(iova), static_cast<unsigned long long>(pa0),
+        ok0 ? 1u : 0u, lvl0, static_cast<unsigned long long>(pte0), count));
+    for (uint32_t off = 0u; off < count; off += 8u) {
+        uint32_t w[8] = {};
+        unsigned ok = 0u;
+        const uint32_t chunk = (count - off < 8u) ? (count - off) : 8u;
+        for (unsigned k = 0u; k < chunk; ++k) {
+            uint64_t pa = 0ULL;
+            if (smmuWalkCb0(iova + static_cast<uint64_t>(off + k) * 4ULL, &pa, nullptr, nullptr) &&
+                dramRead32(pa, &w[k]) == 0) {
+                ++ok;
+            } else {
+                w[k] = 0xBAD00000u;
+            }
+        }
+        adv(snprintf(out + pos, cap - pos,
+            "[usb] IOVA+%04x(%u): %08x %08x %08x %08x %08x %08x %08x %08x\r\n",
+            off * 4u, ok, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]));
     }
     return static_cast<int>(pos);
 }
