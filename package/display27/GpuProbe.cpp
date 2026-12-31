@@ -1991,3 +1991,262 @@ extern "C" bool native_adreno_fences_detail(uint32_t *submitted, uint32_t *retir
     }
     return true;
 }
+
+namespace {
+inline uint32_t pm4OddParity(uint32_t v) {
+    return (static_cast<uint32_t>(__builtin_popcount(v)) & 1u) ^ 1u;
+}
+
+inline uint32_t pm4Type4(uint16_t reg, uint16_t count) {
+    const uint32_t r = static_cast<uint32_t>(reg) & 0x3FFFFu;
+    const uint32_t c = static_cast<uint32_t>(count) & 0x7Fu;
+    return (4u << 28) | (pm4OddParity(r) << 27) | (r << 8) | (pm4OddParity(c) << 7) | c;
+}
+
+bool smmuWalkCb0(uint64_t iova, uint64_t *paOut, uint64_t *pteOut, int *lvlOut) {
+    if (paOut) *paOut = 0ULL;
+    if (pteOut) *pteOut = 0ULL;
+    if (lvlOut) *lvlOut = -1;
+    if (!gSmmuMap) return false;
+    const uint32_t bank0 = smmuBank0();
+    const uint64_t ttbr0 = static_cast<uint64_t>(smmuRead(bank0 + 0x20u)) |
+                           (static_cast<uint64_t>(smmuRead(bank0 + 0x24u)) << 32);
+    const uint32_t tcr = smmuRead(bank0 + 0x30u);
+    uint64_t tablePa = ttbr0 & 0x0000FFFFFFFFF000ULL;
+    if (!tablePa) return false;
+    const uint32_t t0sz = tcr & 0x3Fu;
+    const uint32_t vaBits = (t0sz < 64u) ? (64u - t0sz) : 32u;
+    const int startLvl = (vaBits <= 30u) ? 2 : ((vaBits <= 39u) ? 1 : 0);
+    for (int lvl = startLvl; lvl <= 3; ++lvl) {
+        const unsigned shift = 12u + static_cast<unsigned>(3 - lvl) * 9u;
+        const uint64_t idx = (iova >> shift) & 0x1FFULL;
+        uint32_t lo = 0u, hi = 0u;
+        if (dramRead32(tablePa + idx * 8ULL, &lo) != 0 ||
+            dramRead32(tablePa + idx * 8ULL + 4ULL, &hi) != 0) {
+            if (lvlOut) *lvlOut = lvl;
+            return false;
+        }
+        const uint64_t desc = static_cast<uint64_t>(lo) | (static_cast<uint64_t>(hi) << 32);
+        if (pteOut) *pteOut = desc;
+        if (lvlOut) *lvlOut = lvl;
+        if ((desc & 1ULL) == 0ULL) return false;
+        if (lvl < 3) {
+            if ((desc & 3ULL) == 1ULL) {
+                const uint64_t mask = (1ULL << shift) - 1ULL;
+                if (paOut) *paOut = (desc & 0x0000FFFFFFFFF000ULL & ~mask) | (iova & mask);
+                return true;
+            }
+            if ((desc & 3ULL) == 3ULL) {
+                tablePa = desc & 0x0000FFFFFFFFF000ULL;
+                continue;
+            }
+            return false;
+        }
+        if ((desc & 3ULL) != 3ULL) return false;
+        if (paOut) *paOut = (desc & 0x0000FFFFFFFFF000ULL) | (iova & 0xFFFULL);
+        return true;
+    }
+    return false;
+}
+}  // namespace
+
+extern "C" int q706f_gpu_dump_3d_regs(char *out, size_t cap) {
+    if (!out || cap == 0u) return -1;
+    out[0] = '\0';
+    if (!gVa[GPB_WIN_GPU]) {
+        return snprintf(out, cap, "[usb] GPUREGS: GPU MMIO not mapped\r\n");
+    }
+    size_t pos = 0u;
+    auto advance = [&](int n) {
+        if (n > 0 && pos + 1u < cap) {
+            const size_t avail = cap - pos;
+            pos += (static_cast<size_t>(n) < avail) ? static_cast<size_t>(n) : (avail - 1u);
+        }
+    };
+
+    const uint32_t rbCntl = gpuRead(0x8800u), rbRender = gpuRead(0x8801u), rbComp = gpuRead(0x8809u);
+    const uint32_t rbWinOff = gpuRead(0x880Au), rbPsMask = gpuRead(0x880Du), rbCcu = gpuRead(0x8E07u);
+    const uint32_t rbDepth = gpuRead(0x8870u);
+    advance(snprintf(out + pos, cap - pos,
+        "[usb] REGS.RB: cntl=%08x render=%08x comp=%08x winoff=%08x psmask=%08x ccu=%08x depth=%08x\r\n",
+        rbCntl, rbRender, rbComp, rbWinOff, rbPsMask, rbCcu, rbDepth));
+
+    const uint32_t mCtrl = gpuRead(0x8820u), mBlend = gpuRead(0x8821u), mInfo = gpuRead(0x8822u);
+    const uint32_t mPitch = gpuRead(0x8823u), mAPitch = gpuRead(0x8824u);
+    const uint64_t mBase = static_cast<uint64_t>(gpuRead(0x8825u)) |
+                           (static_cast<uint64_t>(gpuRead(0x8826u)) << 32);
+    const uint32_t mGmem = gpuRead(0x8827u);
+    advance(snprintf(out + pos, cap - pos,
+        "[usb] REGS.MRT0: ctrl=%08x blend=%08x info=%08x pitch=%08x apitch=%08x base=%012llx gmem=%08x\r\n",
+        mCtrl, mBlend, mInfo, mPitch, mAPitch, static_cast<unsigned long long>(mBase), mGmem));
+
+    advance(snprintf(out + pos, cap - pos,
+        "[usb] REGS.GRAS: sc=%08x bin=%08x win_sc=%08x/%08x scr_sc=%08x/%08x vp0=%08x/%08x/%08x/%08x\r\n",
+        gpuRead(0x80A0u), gpuRead(0x80A1u), gpuRead(0x80F0u), gpuRead(0x80F1u),
+        gpuRead(0x8004u), gpuRead(0x8005u),
+        gpuRead(0x8010u), gpuRead(0x8011u), gpuRead(0x8012u), gpuRead(0x8013u)));
+
+    const uint64_t vsBase = static_cast<uint64_t>(gpuRead(0xA81Cu)) |
+                            (static_cast<uint64_t>(gpuRead(0xA81Du)) << 32);
+    const uint64_t psBase = static_cast<uint64_t>(gpuRead(0xA983u)) |
+                            (static_cast<uint64_t>(gpuRead(0xA984u)) << 32);
+    advance(snprintf(out + pos, cap - pos,
+        "[usb] REGS.SP: vs=%08x@%012llx ps=%08x@%012llx sp_bl=%08x hlsq_vs=%08x hlsq_fs=%08x vfd0=%08x\r\n",
+        gpuRead(0xA800u), static_cast<unsigned long long>(vsBase),
+        gpuRead(0xA980u), static_cast<unsigned long long>(psBase),
+        gpuRead(0xA989u), gpuRead(0xB800u), gpuRead(0xBB10u), gpuRead(0xA000u)));
+
+    uint32_t sptpSt = 0xDEADBEEFu, sptpClk = 0xDEADBEEFu, gxGdscr = 0xDEADBEEFu;
+    (void)gmuRead(nullptr, A650GmuCore, 0x50d0u * 4u, &sptpSt);
+    (void)gmuRead(nullptr, A650GmuCore, 0x0080u * 4u, &sptpClk);
+    (void)rd(nullptr, GPB_WIN_GPUCC, GPB_CC_GX_GDSCR, &gxGdscr);
+    advance(snprintf(out + pos, cap - pos,
+        "[usb] REGS.SYS: rbbm=%08x int0=%08x clk=%08x hwflt=%x cpint=%x prot=%x apriv=%x gbif=%x/%x trust=%x tsb=%x sptp=%08x/%08x gx=%08x\r\n",
+        gpuRead(0x0210u), gpuRead(0x0201u), gpuRead(0x00AEu),
+        gpuRead(0x0821u), gpuRead(0x0823u), gpuRead(0x0824u), gpuRead(0x0844u),
+        gpuRead(0x3C45u), gpuRead(0x3C46u), gpuRead(0xF400u), gpuRead(0xF803u),
+        sptpSt, sptpClk, gxGdscr));
+
+    if (gSmmuMap) {
+        const uint32_t bank0 = smmuBank0();
+        const uint64_t ttbr0 = static_cast<uint64_t>(smmuRead(bank0 + 0x20u)) |
+                               (static_cast<uint64_t>(smmuRead(bank0 + 0x24u)) << 32);
+        advance(snprintf(out + pos, cap - pos,
+            "[usb] REGS.CB0: sctlr=%08x actlr=%08x ttbr0=%012llx tcr=%08x mair0=%08x fsr=%08x\r\n",
+            smmuRead(bank0 + 0x00u), smmuRead(bank0 + 0x04u),
+            static_cast<unsigned long long>(ttbr0),
+            smmuRead(bank0 + 0x30u), smmuRead(bank0 + 0x38u), smmuRead(bank0 + 0x58u)));
+
+        uint64_t spPa = 0ULL, spPte = 0ULL;
+        int spLvl = -1;
+        const bool spOk = gNb[4].iova ? smmuWalkCb0(gNb[4].iova, &spPa, &spPte, &spLvl) : false;
+        advance(snprintf(out + pos, cap - pos,
+            "[usb] WALK.SCRATCH: iova=%012llx ok=%u lvl=%d pte=%016llx pa=%012llx expect=%012llx\r\n",
+            static_cast<unsigned long long>(gNb[4].iova), spOk ? 1u : 0u, spLvl,
+            static_cast<unsigned long long>(spPte),
+            static_cast<unsigned long long>(spPa),
+            static_cast<unsigned long long>(gNb[4].physical)));
+
+        if (mBase) {
+            uint64_t pa0 = 0ULL, pte0 = 0ULL, paM = 0ULL, pteM = 0ULL;
+            int lvl0 = -1, lvlM = -1;
+            const bool ok0 = smmuWalkCb0(mBase, &pa0, &pte0, &lvl0);
+            uint32_t w0[4] = {};
+            if (ok0) {
+                for (unsigned i = 0u; i < 4u; ++i) (void)dramRead32(pa0 + i * 4ULL, &w0[i]);
+            }
+            advance(snprintf(out + pos, cap - pos,
+                "[usb] WALK.MRT0: iova=%012llx ok=%u lvl=%d pte=%016llx pa=%012llx dram=%08x %08x %08x %08x\r\n",
+                static_cast<unsigned long long>(mBase), ok0 ? 1u : 0u, lvl0,
+                static_cast<unsigned long long>(pte0), static_cast<unsigned long long>(pa0),
+                w0[0], w0[1], w0[2], w0[3]));
+
+            const uint64_t pitchBytes = static_cast<uint64_t>(mPitch & 0xFFFFu) << 6;
+            const uint64_t midOff = (pitchBytes >= 256u && pitchBytes <= 65536u) ? (pitchBytes * 800ULL) : 0x100000ULL;
+            const bool okM = smmuWalkCb0(mBase + midOff, &paM, &pteM, &lvlM);
+            uint32_t wM[4] = {};
+            if (okM) {
+                for (unsigned i = 0u; i < 4u; ++i) (void)dramRead32(paM + i * 4ULL, &wM[i]);
+            }
+            advance(snprintf(out + pos, cap - pos,
+                "[usb] WALK.MRT0_MID: iova=%012llx ok=%u lvl=%d pte=%016llx pa=%012llx dram=%08x %08x %08x %08x\r\n",
+                static_cast<unsigned long long>(mBase + midOff), okM ? 1u : 0u, lvlM,
+                static_cast<unsigned long long>(pteM), static_cast<unsigned long long>(paM),
+                wM[0], wM[1], wM[2], wM[3]));
+        }
+    }
+    return static_cast<int>(pos);
+}
+
+extern "C" int q706f_gpu_a2d_test(char *out, size_t cap) {
+    if (!out || cap == 0u) return -1;
+    if (!gRing || !gNbCpu[4] || !gNb[4].iova || !gNb[4].physical || gNb[4].bytes < 0x400u) {
+        return snprintf(out, cap, "[usb] A2D: not ready (ring=%d scratch=%d)\r\n",
+                        gRing != nullptr, gNbCpu[4] != nullptr);
+    }
+    const uint64_t dstIova = gNb[4].iova + 0x100ULL;
+    const uint64_t dstPhys = gNb[4].physical + 0x100ULL;
+    const uint64_t tsIova  = gNb[4].iova + 0x200ULL;
+    volatile uint32_t *dstCpu = reinterpret_cast<volatile uint32_t *>(gNbCpu[4] + 0x100u);
+    volatile uint32_t *tsCpu  = reinterpret_cast<volatile uint32_t *>(gNbCpu[4] + 0x200u);
+
+    for (unsigned i = 0u; i < 16u; ++i) dstCpu[i] = 0xDEADBEEFu;
+    for (unsigned i = 0u; i < 4u; ++i) tsCpu[i] = 0u;
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    uint32_t words[64];
+    size_t n = 0u;
+    auto pushPkt7 = [&](uint8_t op, uint16_t cnt) -> bool {
+        uint32_t hdr = 0u;
+        if (AdrenoPM4Type7(op, cnt, &hdr) != AdrenoPM4Success) return false;
+        words[n++] = hdr;
+        return true;
+    };
+    auto pushReg1 = [&](uint16_t reg, uint32_t val) {
+        words[n++] = pm4Type4(reg, 1u);
+        words[n++] = val;
+    };
+
+    const uint32_t bltCntl = (1u << 7) | (0x30u << 8) | (0xFu << 20);  // SOLID_COLOR | FMT6_8_8_8_8_UNORM | MASK=0xF | R2D_UNORM8
+    const uint32_t spOut   = (0x30u << 3) | (0xFu << 12);              // FLOAT | FMT6_8_8_8_8_UNORM | MASK=0xF
+
+    if (!pushPkt7(0x26u, 0u)) return snprintf(out, cap, "[usb] A2D: pm4 err\r\n");   // CP_WAIT_FOR_IDLE
+    pushReg1(0x8E07u, 0x780C0000u);                                                   // RB_CCU_CNTL (SYSMEM full)
+    if (!pushPkt7(0x65u, 1u)) return snprintf(out, cap, "[usb] A2D: pm4 err\r\n");   // CP_SET_MARKER
+    words[n++] = 0x0000000Cu;                                                         // RM6_BLIT2DSCALE
+    pushReg1(0x8C01u, 0u);                                                            // RB_A2D_PIXEL_CNTL
+    pushReg1(0x8C00u, bltCntl);                                                       // RB_A2D_BLT_CNTL
+    pushReg1(0x8400u, bltCntl);                                                       // GRAS_A2D_BLT_CNTL
+    pushReg1(0xACC0u, spOut);                                                         // SP_A2D_OUTPUT_INFO
+    words[n++] = pm4Type4(0x8C2Cu, 4u);                                               // RB_A2D_CLEAR_COLOR_DW0..3
+    words[n++] = 0x33u;
+    words[n++] = 0x22u;
+    words[n++] = 0x11u;
+    words[n++] = 0xFFu;
+    words[n++] = pm4Type4(0x8C17u, 4u);                                               // RB_A2D_DEST_BUFFER_INFO/BASE/PITCH
+    words[n++] = 0x30u;                                                               // FMT6_8_8_8_8_UNORM linear
+    words[n++] = static_cast<uint32_t>(dstIova & 0xFFFFFFFFULL);
+    words[n++] = static_cast<uint32_t>(dstIova >> 32);
+    words[n++] = 1u;                                                                  // pitch = 64B (64 >> 6)
+    words[n++] = pm4Type4(0x8C20u, 3u);                                               // RB_A2D_DEST_FLAG_BUFFER_BASE/PITCH
+    words[n++] = 0u;
+    words[n++] = 0u;
+    words[n++] = 0u;
+    words[n++] = pm4Type4(0x8405u, 2u);                                               // GRAS_A2D_DEST_TL / BR
+    words[n++] = 0u;
+    words[n++] = 15u;                                                                 // x=15, y=0
+    words[n++] = pm4Type4(0x8401u, 4u);                                               // GRAS_A2D_SRC_XMIN..YMAX
+    words[n++] = 0u;
+    words[n++] = 15u << 8;
+    words[n++] = 0u;
+    words[n++] = 0u;
+    words[n++] = pm4Type4(0x840Au, 2u);                                               // GRAS_A2D_SCISSOR_TL / BR
+    words[n++] = 0u;
+    words[n++] = 15u;
+    if (!pushPkt7(0x2Cu, 1u)) return snprintf(out, cap, "[usb] A2D: pm4 err\r\n");   // CP_BLIT
+    words[n++] = 3u;                                                                  // BLIT_OP_SCALE
+    if (!pushPkt7(0x46u, 4u)) return snprintf(out, cap, "[usb] A2D: pm4 err\r\n");   // CP_EVENT_WRITE(PC_CCU_FLUSH_COLOR_TS)
+    words[n++] = 0x1Du;
+    words[n++] = static_cast<uint32_t>(tsIova & 0xFFFFFFFFULL);
+    words[n++] = static_cast<uint32_t>(tsIova >> 32);
+    words[n++] = 0xA2D06501u;
+    if (!pushPkt7(0x12u, 0u)) return snprintf(out, cap, "[usb] A2D: pm4 err\r\n");   // CP_WAIT_MEM_WRITES
+    if (!pushPkt7(0x26u, 0u)) return snprintf(out, cap, "[usb] A2D: pm4 err\r\n");   // CP_WAIT_FOR_IDLE
+
+    uint32_t fence = 0u;
+    const IOReturn subRc = native_adreno_submit_ring_words(words, n, &fence);
+    const IOReturn waitRc = (subRc == kIOReturnSuccess) ? native_adreno_wait_ring_fence(fence, 500000ULL) : subRc;
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    uint32_t dram0 = 0xBAD00000u, dram1 = 0xBAD00000u;
+    (void)dramRead32(dstPhys, &dram0);
+    (void)dramRead32(dstPhys + 4ULL, &dram1);
+    const uint32_t cb0Fsr = gSmmuMap ? smmuRead(smmuBank0() + 0x58u) : 0xDEADBEEFu;
+
+    return snprintf(out, cap,
+                    "[usb] A2D: words=%zu sub=0x%x wait=0x%x fence=%u dst_wc=%08x %08x %08x %08x dram=%08x %08x ts=%08x rbbm=%08x hwflt=%x int0=%08x fsr=%08x\r\n",
+                    n, static_cast<unsigned>(subRc), static_cast<unsigned>(waitRc), fence,
+                    dstCpu[0], dstCpu[1], dstCpu[2], dstCpu[3],
+                    dram0, dram1, tsCpu[0],
+                    gpuRead(0x0210u), gpuRead(0x0821u), gpuRead(0x0201u), cb0Fsr);
+}

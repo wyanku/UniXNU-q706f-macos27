@@ -4,6 +4,7 @@
 // Zero __attribute__((weak_import)) declarations so arm64e ld64 emits zero undefined auth pointers.
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOUserClient.h>
@@ -26,6 +27,12 @@ extern "C" IOService *native_gop_presenter_create(void);
 extern "C" bool native_gop_gpu_offer(IOService *, void *display, IOMemoryDescriptor *,
                                      uint64_t stride, uint32_t width, uint32_t height, uint32_t format);
 extern "C" void native_gop_presenter_set_source(IOService *presenter, IOService *nub);
+extern "C" IOMemoryDescriptor *native_legacy_surface_descriptor(OSObject *);
+extern "C" uint64_t native_legacy_surface_width(OSObject *);
+extern "C" uint64_t native_legacy_surface_height(OSObject *);
+extern "C" uint64_t native_legacy_surface_stride(OSObject *);
+extern "C" uint64_t native_legacy_surface_allocation(OSObject *);
+extern "C" uint32_t native_legacy_surface_format(OSObject *);
 
 static IOService *pendingLegacyDisplay;
 static IOService *activeGOPPresenter, *activeGOPNub;
@@ -124,6 +131,9 @@ volatile uint64_t native_legacy_rej_surface[7];
 volatile uint32_t native_legacy_frame_count;
 volatile uint64_t native_legacy_copy_n, native_legacy_copy_last, native_legacy_copy_max, native_legacy_copy_sum;
 volatile uint64_t native_legacy_copy_bytes_last, native_legacy_copy_bytes_sum;
+volatile uint64_t q706f_swap_surf_pa0, q706f_swap_surf_pa_mid;
+volatile uint64_t q706f_swap_surf_w, q706f_swap_surf_h, q706f_swap_surf_stride, q706f_swap_surf_alloc;
+volatile uint32_t q706f_swap_surf_fmt;
 
 extern void q706f_ramoops_start(void);
 extern void j716f_usb_debug_probe(void);
@@ -205,6 +215,26 @@ void native_legacy_swap_validation_observed(bool accepted, unsigned reason, cons
     native_legacy_swap_validation_reason = reason;
     native_legacy_swap_request = (uintptr_t)request;
     native_legacy_swap_surface = (uintptr_t)surface;
+    if (accepted && surface) {
+        OSObject *surf = const_cast<OSObject *>(reinterpret_cast<const OSObject *>(surface));
+        const uint64_t sw = native_legacy_surface_width(surf);
+        const uint64_t sh = native_legacy_surface_height(surf);
+        const uint64_t st = native_legacy_surface_stride(surf);
+        q706f_swap_surf_w = sw;
+        q706f_swap_surf_h = sh;
+        q706f_swap_surf_stride = st;
+        q706f_swap_surf_alloc = native_legacy_surface_allocation(surf);
+        q706f_swap_surf_fmt = native_legacy_surface_format(surf);
+        if (IOMemoryDescriptor *md = native_legacy_surface_descriptor(surf)) {
+            const uint64_t pa0 = md->getPhysicalSegment(0, nullptr);
+            if (pa0) q706f_swap_surf_pa0 = pa0;
+            const uint64_t midOff = (sh / 2u) * st;
+            if (midOff < md->getLength()) {
+                const uint64_t paM = md->getPhysicalSegment(midOff, nullptr);
+                if (paM) q706f_swap_surf_pa_mid = paM;
+            }
+        }
+    }
 }
 
 void native_legacy_copy_timing_observed(uint64_t ticks, uint64_t bytes) {

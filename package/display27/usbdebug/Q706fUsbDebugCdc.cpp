@@ -61,6 +61,11 @@ extern volatile uint32_t native_legacy_formats[10];
 extern volatile uint32_t native_legacy_swapstat[16];
 extern volatile uint64_t native_legacy_early_retires;
 extern volatile uint64_t native_legacy_swap_timeouts;
+extern volatile uint64_t q706f_swap_surf_pa0, q706f_swap_surf_pa_mid;
+extern volatile uint64_t q706f_swap_surf_w, q706f_swap_surf_h, q706f_swap_surf_stride, q706f_swap_surf_alloc;
+extern volatile uint32_t q706f_swap_surf_fmt;
+extern int q706f_gpu_dump_3d_regs(char *out, size_t cap);
+extern int q706f_gpu_a2d_test(char *out, size_t cap);
 
 volatile uint32_t j716f_usb_stage = 0;
 volatile uint32_t j716f_usb_configured = 0;
@@ -701,6 +706,35 @@ static void dumpFbStatsToReply(TerminalSession &s) {
              rdPx(0u, 0u), rdPx(1280u, 20u), rdPx(100u, 400u), rdPx(1280u, 800u),
              rdPx(2000u, 800u), rdPx(1280u, 1200u), rdPx(2550u, 1590u));
     s.reply.writeStr(buf);
+
+    const uint64_t pa0 = q706f_swap_surf_pa0;
+    const uint64_t paM = q706f_swap_surf_pa_mid;
+    auto peekPa = [](uint64_t pa, uint32_t outW[4]) {
+        for (unsigned i = 0u; i < 4u; ++i) outW[i] = 0xBAD00000u;
+        if (!pa) return;
+        IOMemoryMap *m = nullptr;
+        const uint64_t pg = pa & ~0xFFFULL;
+        const size_t off = static_cast<size_t>((pa - pg) / 4u);
+        const uintptr_t va = mapRangeUncached(pg, 0x1000u, m);
+        if (va && off + 4u <= 1024u) {
+            volatile const uint32_t *p = reinterpret_cast<volatile const uint32_t *>(va);
+            for (unsigned i = 0u; i < 4u; ++i) outW[i] = p[off + i];
+        }
+        if (m) m->release();
+    };
+    uint32_t s0[4], sM[4];
+    peekPa(pa0, s0);
+    peekPa(paM, sM);
+    snprintf(buf, sizeof(buf),
+             "[usb] SWAP_SURF: %llux%llu stride=%llu alloc=%llu fmt=0x%08x pa0=%012llx(%08x %08x %08x %08x) pa_mid=%012llx(%08x %08x %08x %08x)\r\n",
+             static_cast<unsigned long long>(q706f_swap_surf_w),
+             static_cast<unsigned long long>(q706f_swap_surf_h),
+             static_cast<unsigned long long>(q706f_swap_surf_stride),
+             static_cast<unsigned long long>(q706f_swap_surf_alloc),
+             static_cast<unsigned>(q706f_swap_surf_fmt),
+             static_cast<unsigned long long>(pa0), s0[0], s0[1], s0[2], s0[3],
+             static_cast<unsigned long long>(paM), sM[0], sM[1], sM[2], sM[3]);
+    s.reply.writeStr(buf);
 }
 
 static void handleCommand(TerminalSession &s, const char *raw) {
@@ -711,9 +745,9 @@ static void handleCommand(TerminalSession &s, const char *raw) {
     if (strEq(raw, "ping")) {
         s.reply.writeStr("[usb] PONG TB-Q706F\r\n");
     } else if (strEq(raw, "features")) {
-        s.reply.writeStr("FEATURES: ping help status info uptime gpu display bootargs log replay log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot reboot.probe poweroff\r\n");
+        s.reply.writeStr("FEATURES: ping help status info uptime gpu gpu.regs gpu.a2d display fb.stats bootargs log replay log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot reboot.probe poweroff\r\n");
     } else if (strEq(raw, "help")) {
-        s.reply.writeStr("Commands: ping status gpu display bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|fastboot|bootloader|recovery|off] reboot.probe poweroff\r\n");
+        s.reply.writeStr("Commands: ping status gpu gpu.regs gpu.a2d display fb.stats bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|fastboot|bootloader|recovery|off] reboot.probe poweroff\r\n");
     } else if (strEq(raw, "info") || strEq(raw, "uptime") || strEq(raw, "status")) {
         const uint64_t ms = nowMs();
         snprintf(buf, sizeof(buf),
@@ -729,6 +763,12 @@ static void handleCommand(TerminalSession &s, const char *raw) {
         dumpDisplayToReply(s);
     } else if (strEq(raw, "gpu")) {
         dumpGpuToReply(s);
+    } else if (strEq(raw, "gpu.regs")) {
+        static char regBuf[2048];
+        if (q706f_gpu_dump_3d_regs(regBuf, sizeof(regBuf)) > 0) s.reply.writeStr(regBuf);
+    } else if (strEq(raw, "gpu.a2d")) {
+        static char a2dBuf[512];
+        if (q706f_gpu_a2d_test(a2dBuf, sizeof(a2dBuf)) > 0) s.reply.writeStr(a2dBuf);
     } else if (strEq(raw, "fb.stats")) {
         dumpFbStatsToReply(s);
     } else if (strEq(raw, "bootargs")) {
