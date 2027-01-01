@@ -131,7 +131,26 @@ def main() -> int:
         'ensure_host_mesa_compiler_archives',
     )
 
-    # 4. Pass --chip 0x06050002 to nm_air_precompile + graceful fallback
+    # 4. Expand offline A650 air-cache precompile list with interactive macOS 27 UI frameworks
+    #    (AppKit, SwiftUICore, CoreMaterial, System Settings, Dock, Finder, ControlCenter)
+    #    and pass --chip 0x06050002 to nm_air_precompile + graceful fallback.
+    s = replace_once(
+        s,
+        "    'System/Library/Frameworks/SwiftUI.framework',\n"
+        "    'System/Library/PrivateFrameworks/SwiftUI.framework',",
+        "    'System/Library/Frameworks/SwiftUI.framework',\n"
+        "    'System/Library/PrivateFrameworks/SwiftUI.framework',\n"
+        "    'System/Library/Frameworks/SwiftUICore.framework',\n"
+        "    'System/Library/PrivateFrameworks/SwiftUICore.framework',\n"
+        "    'System/Library/Frameworks/AppKit.framework',\n"
+        "    'System/Library/PrivateFrameworks/CoreMaterial.framework',\n"
+        "    'System/Applications/System Settings.app',\n"
+        "    'System/Library/CoreServices/Dock.app',\n"
+        "    'System/Library/CoreServices/Finder.app',\n"
+        "    'System/Library/CoreServices/ControlCenter.app',\n"
+        "    'System/Library/CoreServices/SystemUIServer.app',",
+        'CORE_DESKTOP_FRAMEWORK_RELPATHS interactive UI expansion',
+    )
     s = replace_once(
         s,
         "[str(worker), str(sp), '--cache-dir', str(out_cache), '--fs-desc-set-1'],",

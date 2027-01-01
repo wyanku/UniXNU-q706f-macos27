@@ -56,6 +56,71 @@ def find_mkfs_vfat() -> str:
     raise RuntimeError("mkfs.vfat not found (install dosfstools)")
 
 
+def patch_adt_sip_disable(adt_path: Path, lp_sip0: int = 0x67) -> None:
+    """Set /chosen/asmb/lp-sip0 (uint64) to 0x67 (standard csrutil disable) so macOS 27.3
+    launchd honors /private/var/db/com.apple.xpc.launchd/disabled*.plist from lite=3."""
+    raw = adt_path.read_bytes()
+
+    def parse_node(buf: bytes, off: int):
+        nprops, nchildren = struct.unpack_from("<II", buf, off)
+        off += 8
+        props = []
+        for _ in range(nprops):
+            name = buf[off : off + 32].split(b"\x00", 1)[0].decode("ascii", "replace")
+            raw_sz = struct.unpack_from("<I", buf, off + 32)[0]
+            sz = raw_sz & 0x7FFFFFFF
+            off += 36
+            val = buf[off : off + sz]
+            off += (sz + 3) & ~3
+            props.append([name, raw_sz, val])
+        children = []
+        for _ in range(nchildren):
+            ch, off = parse_node(buf, off)
+            children.append(ch)
+        return {"props": props, "children": children}, off
+
+    def dump_node(node) -> bytes:
+        out = bytearray()
+        out += struct.pack("<II", len(node["props"]), len(node["children"]))
+        for name, raw_sz, val in node["props"]:
+            nb = name.encode("ascii")[:31].ljust(32, b"\x00")
+            out += nb + struct.pack("<I", raw_sz) + val
+            pad = (-len(val)) & 3
+            if pad:
+                out += b"\x00" * pad
+        for ch in node["children"]:
+            out += dump_node(ch)
+        return bytes(out)
+
+    root, end = parse_node(raw, 0)
+    if end != len(raw):
+        raise RuntimeError(f"ADT parse length mismatch: {end} != {len(raw)}")
+
+    def node_name(n) -> str:
+        for k, _, v in n["props"]:
+            if k == "name":
+                return v.rstrip(b"\x00").decode("ascii", "replace")
+        return ""
+
+    patched = False
+    for ch in root["children"]:
+        if node_name(ch) == "chosen":
+            for c in ch["children"]:
+                if node_name(c) == "asmb":
+                    for p in c["props"]:
+                        if p[0] == "lp-sip0" and len(p[2]) == 8:
+                            p[2] = struct.pack("<Q", lp_sip0)
+                            patched = True
+    if not patched:
+        raise RuntimeError("Could not locate /chosen/asmb/lp-sip0 in kernel.macho.adt")
+
+    out_bytes = dump_node(root)
+    if len(out_bytes) != len(raw):
+        raise RuntimeError(f"ADT size changed after lp-sip0 patch: {len(out_bytes)} != {len(raw)}")
+    adt_path.write_bytes(out_bytes)
+    print(f"[OK] Patched {adt_path.name}: /chosen/asmb/lp-sip0 = {lp_sip0:#x} ({len(out_bytes)}B)")
+
+
 def pack_esp(payload_img: Path, out_esp: Path, volume_label: str = "Q706FESP") -> None:
     if not payload_img.is_file():
         raise FileNotFoundError(f"Missing payload.img: {payload_img}")
@@ -84,6 +149,7 @@ def pack_esp(payload_img: Path, out_esp: Path, volume_label: str = "Q706FESP") -
             p = payloads_dir / fname
             if not p.is_file() or p.stat().st_size == 0:
                 raise RuntimeError(f"Missing or empty payload file: {p}")
+        patch_adt_sip_disable(payloads_dir / "kernel.macho.adt", lp_sip0=0x67)
         print(f"[OK] Verified EFI/UniXNU/Payloads files: {[p.name for p in sorted(payloads_dir.iterdir())]}")
 
         out_esp.parent.mkdir(parents=True, exist_ok=True)

@@ -744,29 +744,16 @@ static volatile uint32_t gUsbRuntimeSuspended = 0u;
 IOReturn PipaUsbHostNub::setPowerState(unsigned long powerStateOrdinal, IOService *) {
     const bool wantOn = (powerStateOrdinal != 0ul);
     if (!wantOn) {
-        __atomic_store_n(&gUsbPmSuspended, 1u, __ATOMIC_RELEASE);
-        __atomic_store_n(&gUsbRuntimeSuspended, 1u, __ATOMIC_RELEASE);
-        if (gCtx.wins[USBH_WIN_QMPPHY].va && !usbh_qmp_should_skip_usb3(USBH_QMP_MODE_SEL_USB)) {
-            (void)cbWrite32(&gCtx, USBH_WIN_QMPPHY, USBH_QMP_PCS_POWER_DOWN_CTRL, 0u);
-        }
-        if (gCtx.wins[USBH_WIN_GCC].va) {
-            uint32_t pipe = 0u;
-            if (cbRead32(&gCtx, USBH_WIN_GCC, USBH_GCC_USB3_PRIM_PIPE_CBCR, &pipe) == 0 && (pipe & USBH_CBCR_ENABLE)) {
-                (void)cbWrite32(&gCtx, USBH_WIN_GCC, USBH_GCC_USB3_PRIM_PIPE_CBCR, pipe & ~USBH_CBCR_ENABLE);
-            }
-        }
-        IOLog("PipaUsbHost: PipaUsbHostNub::setPowerState(0) suspended\n");
-        return kIOPMAckImplied;
-    }
-    // 0232-usb-dwc3-qcom-legacy-skip-resume-when-already-runtime-suspended.patch:
-    // If already runtime-suspended, clear pm_suspended and skip redundant clock/DDR re-enable.
-    if (__atomic_load_n(&gUsbRuntimeSuspended, __ATOMIC_ACQUIRE) != 0u) {
+        // On TB-Q706F (sleep-disabled=1), never gate USB3_PRIM_PIPE_CBCR or power down
+        // QMP PHY during idle runtime PM; otherwise attached USB hubs/HID devices die
+        // permanently after a long UI stall. Keep hardware clocks/PHY live and ack PM.
         __atomic_store_n(&gUsbPmSuspended, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&gUsbRuntimeSuspended, 0u, __ATOMIC_RELEASE);
-        IOLog("PipaUsbHost: PipaUsbHostNub::setPowerState(1) fast-resume from runtime suspend\n");
+        IOLog("PipaUsbHost: PipaUsbHostNub::setPowerState(0) kept-awake (HID safe)\n");
         return kIOPMAckImplied;
     }
     __atomic_store_n(&gUsbPmSuspended, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gUsbRuntimeSuspended, 0u, __ATOMIC_RELEASE);
     if (gCtx.wins[USBH_WIN_GCC].va) {
         uint32_t pipe = 0u;
         if (cbRead32(&gCtx, USBH_WIN_GCC, USBH_GCC_USB3_PRIM_PIPE_CBCR, &pipe) == 0 && !(pipe & USBH_CBCR_ENABLE)) {
@@ -1532,6 +1519,19 @@ void usbHostThread(void *, wait_result_t) {
             updateStatusRow(0, 0, 0);
             return;
         }
+        // Start 1 ms secondary-interrupter fallback poller so HID interrupt-IN reports on
+        // xHCI IR[1]/IR[2] never stall when IR[0] is quiet.
+        if (!gSecondaryWorkerStarted) {
+            gSecondaryWorkerStarted = true;
+            thread_t secTh = nullptr;
+            if (kernel_thread_start(secondaryIrqWorker, nullptr, &secTh) == KERN_SUCCESS) {
+                thread_deallocate(secTh);
+                IOLog("PipaUsbHost: started secondary xHCI interrupter poll worker\n");
+            } else {
+                gSecondaryWorkerStarted = false;
+                IOLog("PipaUsbHost: secondary interrupter poll worker failed to start\n");
+            }
+        }
         // Without SEP, ACMTRM leaves HIDRM_PolicyEnabled=0 and LOCKED(1), so IOHIDEventService marks
         // external HID devices (USB mice/keyboards) HIDRMDeviceState="Unknown" and drops their events.
         // Supply port-type / port-number / bus-current allocation on root ports so AppleUSB30XHCIPort
@@ -1626,7 +1626,7 @@ void usbHostThread(void *, wait_result_t) {
     int otgActive = -1;  // force reconciliation against actual hardware CMD_OTG + OTG_CFG
     int lastOtgErr = 0;
     unsigned otgDetachStreak = 0u;
-    static constexpr unsigned kOtgDetachGlitchPolls = 3u;
+    static constexpr unsigned kOtgDetachGlitchPolls = 6u;
     uint32_t lastLogPm = 0xffffffffu, lastLogCmd = 0xffffffffu, lastLogSts = 0xffffffffu;
     uint32_t lastLogP0 = 0xffffffffu, lastLogP1 = 0xffffffffu, lastLogDevs = 0xffffffffu;
     int lastLogPwr = -1;

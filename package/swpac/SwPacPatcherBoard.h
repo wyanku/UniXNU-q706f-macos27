@@ -602,6 +602,7 @@ static inline int swpac_patcher_apply_page_batch(int enabled, uint64_t va, uint3
 #define SWPAC_MH_MAGIC_64          0xfeedfacfu
 #define SWPAC_MACH_HEADER_64       32ULL
 #define SWPAC_HEADER_SEARCH_MAX    0x100000ULL
+#define SWPAC_HEADER_UNMAPPED_GUARD 0x8000ULL
 
 static inline int swpac_main_exe_va_allowed(uint64_t va, uint64_t header_va,
                                             int (*read32)(void *ctx, uint64_t va, uint32_t *out),
@@ -610,7 +611,13 @@ static inline int swpac_main_exe_va_allowed(uint64_t va, uint64_t header_va,
     if (header_va == 0ULL || (header_va & 0xfffULL) != 0ULL || !read32) return 0;
     if (read32(ctx, va & ~0xfffULL, &first) != 0 || first == SWPAC_MH_MAGIC_64) return 0;
     if (va < header_va || va - header_va >= SWPAC_HEADER_SEARCH_MAX) return 1;
-    if (read32(ctx, header_va, &magic) != 0 || magic != SWPAC_MH_MAGIC_64) return 0;
+    if (read32(ctx, header_va, &magic) != 0) {
+        // Page 0 (Mach-O header) is never executed and frequently not resident in the hardware
+        // PTE/TLB when AT S1E0R runs from an EL0 trap. Once past a conservative 32 KiB header
+        // guard (8 pages), allow rewriting code pages instead of refusing the entire first 1 MiB.
+        return (va - header_va) >= SWPAC_HEADER_UNMAPPED_GUARD;
+    }
+    if (magic != SWPAC_MH_MAGIC_64) return 0;
     if (read32(ctx, header_va + 20ULL, &cmds) != 0 || cmds >= SWPAC_HEADER_SEARCH_MAX - 0x2000ULL) return 0;
     return (va - header_va) >= ((SWPAC_MACH_HEADER_64 + cmds + 0xfffULL) & ~0xfffULL);
 }
