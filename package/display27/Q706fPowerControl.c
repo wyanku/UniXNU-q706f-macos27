@@ -12,6 +12,7 @@ extern int PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_arg
 extern void IOLog(const char *format, ...);
 extern int snprintf(char *str, size_t size, const char *format, ...);
 extern int (*PE_halt_restart)(unsigned int type);
+extern int native_ufs_store_sync(void);
 
 enum {
     Q706F_PE_HALT_CPU                      = 0u,
@@ -179,6 +180,7 @@ static int q706f_platform_halt_restart(unsigned int type) {
     case Q706F_PE_HALT_CPU:
     case Q706F_PE_UPS_DELAY_HALT_CPU:
         if (g_panicking) return -1;
+        (void)native_ufs_store_sync();
         pwr_clear_reboot_reason();
         pwr_prepare_pshold(Q706F_PON_RESET_TYPE_SHUTDOWN);
         if (g_off_available) {
@@ -189,6 +191,7 @@ static int q706f_platform_halt_restart(unsigned int type) {
 
     case Q706F_PE_RESTART_CPU:
         if (g_panicking) return -1;
+        (void)native_ufs_store_sync();
         pwr_clear_reboot_reason();
         pwr_prepare_pshold(Q706F_PON_RESET_TYPE_HARD_RESET);
         if (g_reset_available) {

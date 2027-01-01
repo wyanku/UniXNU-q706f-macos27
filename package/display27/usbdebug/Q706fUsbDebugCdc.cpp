@@ -55,6 +55,10 @@ extern volatile uint64_t pipa_swpac_el0_traps, pipa_swpac_el1_traps, pipa_swpac_
 extern volatile uint64_t pipa_swpac_ldraa, pipa_swpac_fjcvtzs, pipa_swpac_ldapr, pipa_swpac_fcma;
 extern volatile uint64_t pipa_swpac_flagm, pipa_swpac_frintts, pipa_swpac_pstate, pipa_swpac_sha3, pipa_swpac_pacga;
 extern void q706f_power_control_snapshot(char *out, size_t cap);
+extern int native_ufs_store_sync(void);
+extern volatile uint32_t q706f_lite_policy_written;
+extern volatile uint32_t q706f_lite_policy_failed;
+extern volatile int q706f_lite_policy_err;
 extern volatile uint32_t native_gpu_step;
 extern volatile uint32_t native_legacy_stage;
 extern volatile uint64_t native_legacy_video_base;
@@ -754,6 +758,12 @@ static void dumpGpuToReply(TerminalSession &s) {
     s.reply.writeStr(buf);
     q706f_power_control_snapshot(buf, sizeof(buf));
     if (buf[0]) s.reply.writeStr(buf);
+    snprintf(buf, sizeof(buf),
+             "[usb] LITE_POLICY: wrote=%u failed=%u err=%d\r\n",
+             static_cast<unsigned>(q706f_lite_policy_written),
+             static_cast<unsigned>(q706f_lite_policy_failed),
+             static_cast<int>(q706f_lite_policy_err));
+    s.reply.writeStr(buf);
     if (native_thermal_row[0]) {
         snprintf(buf, sizeof(buf), "[usb] THERMAL: %.159s\r\n", native_thermal_row);
         s.reply.writeStr(buf);
@@ -1242,8 +1252,10 @@ static void pollUsbEvents(TerminalSession &s) {
 }
 
 __attribute__((noreturn)) static void executePowerAction(UsbHw &hw, uint8_t action) {
+    (void)native_ufs_store_sync();
     hw.wr(DWC3_DCTL, hw.rd(DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP);
     IOSleep(100);
+    (void)native_ufs_store_sync();
     __asm__ volatile("msr daifset, #3" ::: "memory");
     const uint64_t fid = (action == kRebootPoweroff) ? J716F_PSCI_SYSTEM_OFF : J716F_PSCI_SYSTEM_RESET;
     (void)usbPsciCall(fid, 0);

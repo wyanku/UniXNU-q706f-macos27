@@ -1,0 +1,104 @@
+Wire launchd lite policy (disabled.plist + disabled.501.plist + migrated markers)
+into native_owner_macos_data_prepare() on macOS 27.3 before launchd (PID 1) starts.
+
+On XNU_TARGET_OS_OSX, load_init_program() invokes native_owner_macos_data_prepare()
+instead of the iPadOS native_owner_data_prepare(), so j716f-skip-setup.patch was
+never executed and all background bloat daemons/agents (Spotlight, Siri, Apple
+Intelligence, ScreenTime, iCloud/CloudKit, Wallet/Finance, HomeKit, Continuity,
+CommCenter, etc.) ran unchecked, consuming >1.5 GiB RAM and hammering UFS.
+
+Reuses the already-exported strong symbol j716f_skip_setup_plist() (zero weak_import)
+and filters strictly to /private/var/db/com.apple.xpc.launchd/* with root:wheel 0644
+ownership and VNOP_FSYNC before returning to launchd. Non-fatal on error.
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9170,6 +9170,73 @@
+ 	    "/System/Library/Extensions/NativeAdrenoMetal.bundle/Contents/Info.plist", &native_gpu_addon_stage, &native_gpu_addon_status);
+ 	printf("owner Data: GPU addon %d files, %d written, %d failed; Extensions stage %d, status %d\n", native_gpu_addon_files,
+ 	    native_gpu_addon_written, native_gpu_addon_failed, native_gpu_addon_stage, native_gpu_addon_status);
++}
++
++extern int j716f_skip_setup_plist(unsigned, const char **, const uint8_t **, unsigned *);
++volatile uint32_t q706f_lite_policy_written = 0;
++volatile uint32_t q706f_lite_policy_failed = 0;
++volatile int q706f_lite_policy_err = 0;
++
++static int
++native_owner_macos_lite_write(const char *path, const uint8_t *data, unsigned size, vfs_context_t ctx)
++{
++	vnode_t vp = NULLVP;
++	int error = vnode_open(path, O_CREAT | O_TRUNC | FWRITE | O_NOFOLLOW, 0644, 0, &vp, ctx);
++	if (error) {
++		return error;
++	}
++	if (size > 0) {
++		int resid = 0;
++		error = vn_rdwr(UIO_WRITE, vp, (caddr_t)(uintptr_t)data, (int)size, 0, UIO_SYSSPACE,
++		    IO_NOAUTH | IO_UNIT, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
++		if (!error && resid) {
++			error = EIO;
++		}
++	}
++	if (!error) {
++		struct vnode_attr va;
++		VATTR_INIT(&va);
++		VATTR_SET(&va, va_mode, 0644);
++		VATTR_SET(&va, va_uid, 0);
++		VATTR_SET(&va, va_gid, 0);
++		VATTR_SET(&va, va_data_size, (uint64_t)size);
++		error = vnode_setattr(vp, &va, ctx);
++	}
++	if (!error) {
++		error = VNOP_FSYNC(vp, MNT_WAIT, ctx);
++	}
++	int close_error = vnode_close(vp, FWRITE, ctx);
++	return error ? error : close_error;
++}
++
++static void
++native_owner_macos_lite_policy(proc_t p, user_addr_t scratch)
++{
++	unsigned lite = 0, no_wd = 0;
++	PE_parse_boot_argn("lite", &lite, sizeof(lite));
++	PE_parse_boot_argn("disable-watchdogd", &no_wd, sizeof(no_wd));
++	if (!lite && !no_wd) {
++		return;
++	}
++	int err = native_gpu_addon_parents(p, scratch, "/private/var/db/com.apple.xpc.launchd/");
++	vfs_context_t ctx = vfs_context_current();
++	uint32_t written = 0, failed = 0;
++	for (unsigned idx = 0; idx < 32; ++idx) {
++		const char *path = NULL;
++		const uint8_t *data = NULL;
++		unsigned size = 0;
++		if (!j716f_skip_setup_plist(idx, &path, &data, &size)) {
++			break;
++		}
++		if (!path || strncmp(path, "/private/var/db/com.apple.xpc.launchd/", 38) != 0) {
++			continue;
++		}
++		int e = native_owner_macos_lite_write(path, data, size, ctx);
++		if (e) {
++			failed++;
++			if (!err) err = e;
++		} else {
++			written++;
++		}
++	}
++	q706f_lite_policy_written = written;
++	q706f_lite_policy_failed = failed;
++	q706f_lite_policy_err = err;
++	printf("[Q706F lite-launchd] lite=%u no_wd=%u wrote=%u failed=%u err=%d\n",
++	    lite, no_wd, written, failed, err);
+ }
+ 
+ /* The owner Data mount of native_owner_data_prepare at the macOS mount point, then the firmlinks. The
+@@ -9233,6 +9300,7 @@
+ 	if (!error) native_owner_data_stage = 5;
+ 	if (!error) native_owner_macos_cryptex_view(p, scratch);
+ 	if (!error) native_owner_macos_gpu_addon(p, scratch);
++	if (!error) native_owner_macos_lite_policy(p, scratch);
+ done:
+ 	if (data_root) vnode_put(data_root);
+ 	native_owner_data_status = error;

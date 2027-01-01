@@ -517,7 +517,7 @@ def patch_r41_entry_arm64e(device_dir: Path) -> None:
         ),
         (
             "  if (index == kCount) {\n    static char policy[2400];",
-            "  if (index == kCount) {\n    static char policy[4096];",
+            "  if (index == kCount) {\n    static char policy[8192];",
             "widen disabled.plist policy buffer for lite=3",
         ),
         (
@@ -530,6 +530,7 @@ def patch_r41_entry_arm64e(device_dir: Path) -> None:
             '          "com.apple.metadata.mds.spindump",\n'
             '          "com.apple.remotemanagementd",\n'
             '          "com.apple.CoreThreadCommissionerService",\n'
+            '          "com.apple.CoreThreadCommissionerServiced",\n'
             '          "com.apple.triald.system",\n'
             '          "com.apple.analyticsd",\n'
             '          "com.apple.symptomsd",\n'
@@ -538,6 +539,26 @@ def patch_r41_entry_arm64e(device_dir: Path) -> None:
             '          "com.apple.bluetoothd",\n'
             '          "com.apple.airportd",\n'
             '          "com.apple.biomed",\n'
+            '          "com.apple.mobileassetd",\n'
+            '          "com.apple.apsd",\n'
+            '          "com.apple.nfcd",\n'
+            '          "com.apple.seld",\n'
+            '          "com.apple.accessoryupdaterd",\n'
+            '          "com.apple.findmydeviced",\n'
+            '          "com.apple.searchpartyd",\n'
+            '          "com.apple.nearbyd",\n'
+            '          "com.apple.agentmanagerd",\n'
+            '          "com.apple.agentstored",\n'
+            '          "com.apple.intelligenceplatformd",\n'
+            '          "com.apple.CommCenter",\n'
+            '          "com.apple.lockdownmoded",\n'
+            '          "com.apple.AppSSODaemon",\n'
+            '          "com.apple.assetsubscriptiond",\n'
+            '          "com.apple.ReportCrash.Root",\n'
+            '          "com.apple.studentd",\n'
+            '          "com.apple.financed",\n'
+            '          "com.apple.milod",\n'
+            '          "com.apple.replicatord",\n'
             '      };\n',
             "add kLite3SysJobs system daemon diet",
         ),
@@ -546,9 +567,7 @@ def patch_r41_entry_arm64e(device_dir: Path) -> None:
             '          append("<key>");\n          append(job);\n          append("</key><true/>");\n        }\n'
             '        if (lite >= 3u) {\n'
             '          for (const char *job : kLite3SysJobs) {\n'
-            '            append("<key>");\n'
-            '            append(job);\n'
-            '            append("</key><true/>");\n'
+            '            append("<key>");\n            append(job);\n            append("</key><true/>");\n'
             '          }\n'
             '        }\n'
             '      } else if (noWd) {',
@@ -571,7 +590,7 @@ def patch_r41_entry_arm64e(device_dir: Path) -> None:
             '    return 1;\n'
             '  }\n'
             '  if (index == kCount + 2u && lite >= 3u) {\n'
-            '    static char userPolicy[6144];\n'
+            '    static char userPolicy[8192];\n'
             '    static unsigned userPolicyLen = 0;\n'
             '    if (userPolicyLen == 0) {\n'
             '      static const char kUHead[] =\n'
@@ -593,12 +612,16 @@ def patch_r41_entry_arm64e(device_dir: Path) -> None:
             '          "com.apple.duetexpertd",\n'
             '          "com.apple.generativeexperiencesd",\n'
             '          "com.apple.intelligenceflowd",\n'
+            '          "com.apple.intelligencecontextd",\n'
+            '          "com.apple.agentmanagerd",\n'
+            '          "com.apple.agentstored",\n'
             '          "com.apple.sirittsd",\n'
             '          "com.apple.assistantd",\n'
             '          "com.apple.siriactionsd",\n'
             '          "com.apple.siriknowledged",\n'
             '          "com.apple.siriinferenced",\n'
             '          "com.apple.Siri.agent",\n'
+            '          "com.apple.corespeechd",\n'
             '          "com.apple.localspeechrecognition",\n'
             '          "com.apple.triald",\n'
             '          "com.apple.TrialArchivingService",\n'
@@ -608,10 +631,31 @@ def patch_r41_entry_arm64e(device_dir: Path) -> None:
             '          "com.apple.sharingd",\n'
             '          "com.apple.ScreenTimeAgent",\n'
             '          "com.apple.ScreenTimeSettingsAgent",\n'
+            '          "com.apple.ManagedSettingsAgent",\n'
             '          "com.apple.findmy.findmylocateagent",\n'
+            '          "com.apple.findmydevice-user-agent",\n'
             '          "com.apple.findmydeviced",\n'
             '          "com.apple.chronod",\n'
             '          "com.apple.studentd",\n'
+            '          "com.apple.financed",\n'
+            '          "com.apple.linkd",\n'
+            '          "com.apple.syncdefaultsd",\n'
+            '          "com.apple.communicationtrustd",\n'
+            '          "com.apple.CommCenter",\n'
+            '          "com.apple.CommCenter-osx",\n'
+            '          "com.apple.icdd",\n'
+            '          "com.apple.heard",\n'
+            '          "com.apple.stickersd",\n'
+            '          "com.apple.itunescloudd",\n'
+            '          "com.apple.StatusKitAgent",\n'
+            '          "com.apple.sociallayerd",\n'
+            '          "com.apple.avconferenced",\n'
+            '          "com.apple.familycircled",\n'
+            '          "com.apple.donotdisturbd",\n'
+            '          "com.apple.replicatord",\n'
+            '          "com.apple.milod",\n'
+            '          "com.apple.ReportCrash",\n'
+            '          "com.apple.SetStoreUpdateService",\n'
             '          "com.apple.amsengagementd",\n'
             '          "com.apple.amsaccountsd",\n'
             '          "com.apple.cloudd",\n'
@@ -658,8 +702,15 @@ def patch_r41_entry_arm64e(device_dir: Path) -> None:
             '    if (size) *size = userPolicyLen;\n'
             '    return 1;\n'
             '  }\n'
+            '  if (index == kCount + 3u && lite >= 3u) {\n'
+            '    static const uint8_t kEmpty501 = 0;\n'
+            '    if (path) *path = "/private/var/db/com.apple.xpc.launchd/disabled.501.migrated";\n'
+            '    if (data) *data = &kEmpty501;\n'
+            '    if (size) *size = 0u;\n'
+            '    return 1;\n'
+            '  }\n'
             '  return 0;',
-            "emit disabled.501.plist for UID 501 user bloat agents when lite>=3",
+            "emit disabled.501.plist + disabled.501.migrated for UID 501 user bloat agents when lite>=3",
         ),
     ]
 
@@ -713,6 +764,7 @@ def patch_macos27_series(device_dir: Path) -> None:
         "10-arm64e-iokit-kactive-ptmf.patch",
         "11-iodmacommand-dma-noncoherent.patch",
         "12-gpu-addon-verify-recreate.patch",
+        "13-macos-lite-launchd-policy.patch",
     ):
         if (series.parent / name).is_file() and name not in lines:
             lines.append(name)
