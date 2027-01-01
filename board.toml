@@ -178,17 +178,19 @@ kernel_args = [
   "aks-keybag=0",
   "pipa-usb=5",
   "pipa-gpu=12",
+  "pipa-gpu-turbo=1",
+  "pipa-gpu-bw=1",
   "gpu-addon=1",
   "gpu-bundle-system=1",
   "fb-gpu=1",
-  "vsync=60",
+  "vsync=120",
   "vsync-fixed=1",
   "q706f-gpu-wo-own=1",
   "q706f-gpu-wc=1",
   "smp=1",
   "armcpu-self-ipi=1",
   "armcpu-spi-ipi=1",
-  "lite=2",
+  "lite=3",
   "disable-watchdogd=1",
   "sheng-disable-watchdogd=1",
   "wdt=-1",
@@ -207,7 +209,7 @@ confirm_args = ["data-reset=1"]
 
 [payload.adt]
 chip_id = "6050"
-owned_memory_size = "0x190000000"
+owned_memory_size = "0x1A8000000"
 owned_memory_excluded_ranges = 64
 owned_memory_outside_ranges = 64
 loader_inputs = true

@@ -52,6 +52,9 @@ extern volatile uint32_t armcpu_smp_requested, armcpu_smp_running, armcpu_spi_ip
 extern volatile uint64_t armcpu_ipi_sent, armcpu_ipi_interrupts;
 extern volatile uint32_t armcpu_core_timer[16];
 extern volatile uint64_t pipa_swpac_el0_traps, pipa_swpac_el1_traps, pipa_swpac_patched, pipa_swpac_fast_hits;
+extern volatile uint64_t pipa_swpac_ldraa, pipa_swpac_fjcvtzs, pipa_swpac_ldapr, pipa_swpac_fcma;
+extern volatile uint64_t pipa_swpac_flagm, pipa_swpac_frintts, pipa_swpac_pstate, pipa_swpac_sha3;
+extern void q706f_power_control_snapshot(char *out, size_t cap);
 extern volatile uint32_t native_gpu_step;
 extern volatile uint32_t native_legacy_stage;
 extern volatile uint64_t native_legacy_video_base;
@@ -737,6 +740,19 @@ static void dumpGpuToReply(TerminalSession &s) {
         snprintf(buf, sizeof(buf), "[usb] LLCC: %.159s\r\n", q706f_llcc_row);
         s.reply.writeStr(buf);
     }
+    snprintf(buf, sizeof(buf),
+             "[usb] SWPAC3: fc=%llu fm=%llu fj=%llu ft=%llu lrc=%llu ld=%llu s3=%llu ps=%llu\r\n",
+             static_cast<unsigned long long>(pipa_swpac_fcma),
+             static_cast<unsigned long long>(pipa_swpac_flagm),
+             static_cast<unsigned long long>(pipa_swpac_fjcvtzs),
+             static_cast<unsigned long long>(pipa_swpac_frintts),
+             static_cast<unsigned long long>(pipa_swpac_ldapr),
+             static_cast<unsigned long long>(pipa_swpac_ldraa),
+             static_cast<unsigned long long>(pipa_swpac_sha3),
+             static_cast<unsigned long long>(pipa_swpac_pstate));
+    s.reply.writeStr(buf);
+    q706f_power_control_snapshot(buf, sizeof(buf));
+    if (buf[0]) s.reply.writeStr(buf);
     if (native_thermal_row[0]) {
         snprintf(buf, sizeof(buf), "[usb] THERMAL: %.159s\r\n", native_thermal_row);
         s.reply.writeStr(buf);

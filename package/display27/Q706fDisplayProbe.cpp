@@ -136,6 +136,7 @@ volatile uint64_t q706f_swap_surf_w, q706f_swap_surf_h, q706f_swap_surf_stride, 
 volatile uint32_t q706f_swap_surf_fmt;
 
 extern void q706f_ramoops_start(void);
+extern void q706f_power_control_install(void);
 extern void j716f_usb_debug_probe(void);
 extern void q706f_software_aes_probe(void);
 extern void native_keystore_probe(void);
@@ -413,6 +414,7 @@ void native_legacy_display_late_probe(void) {
     // 0b. Start bare-metal SM8250 DWC3 USB CDC-ACM live terminal + GSC1 PNG screenshot server
     //     (opt-in via j716f-usb=1; automatically yields if pipa-usb!=0).
     j716f_usb_debug_probe();
+    q706f_power_control_install();
 
     // 0c. Start SM8250 TSENS v2 thermal monitor + EPSS dynamic CPUFreq & L3 boost
     //     (default ON Turbo 3.19 GHz / 2.42 GHz with active thermal clamp; disable via pipa-thermal=0).

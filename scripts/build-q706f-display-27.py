@@ -1191,6 +1191,13 @@ public:
     objs.append(stubs_o)
     record_hash(stubs_src)
 
+    pwr_src = src_dir / 'Q706fPowerControl.c'
+    pwr_o = fp_dir / 'Q706fPowerControl.o'
+    cc(pwr_src, pwr_o)
+    objs.append(pwr_o)
+    record_hash(pwr_src)
+    print('PASS: TB-Q706F PE_halt_restart PSCI/PM8150 power control (Q706fPowerControl) staged')
+
     # Inspect libAdreno650.a (built before us) and emit strong zero definitions for any
     # optional weak_import globals referenced by GpuProbe.cpp that libAdreno650.a does not define.
     adreno_archive = ROOT / 'build/adreno650/libAdreno650.a'
