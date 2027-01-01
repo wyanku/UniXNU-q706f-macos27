@@ -166,6 +166,7 @@ kernel_args = [
   "offline-legacy-transfer=1",
   "offline-legacy-retire=1",
   "fb-half=2",
+  "ca-fb-8bit=1",
   "ca-triple-buffer=1",
   "ca-free-wakeup=1",
   "offline-key-events=1",
@@ -193,8 +194,10 @@ kernel_args = [
   "wdt=-1",
   "ci-mps=0",
 ]
-# Note: 0x5de1134 text_fixups & ca-fb-8bit=1 removed (matching UniXNU-pipa-macos27)
-# so WindowServer renders RGhA + fb-half=2 + fb-gpu=1 GPU scanout via pipa_scanout.mm.
+# 26C5035r QuartzCore 8-bit BGRA scanout fixup (dyld_shared_cache_arm64e.03):
+# Required with ca-fb-8bit=1 so WindowServer outputs BGRA8 (fmt0) for pipa_scanout.mm
+# scanout_opaque_texture4 / scanout_opaque4 GPU hardware scanout (verified 125/125 comp, 0 fallbacks).
+text_fixups = ["dyld_shared_cache_arm64e.03,5de1134,08060037,13000014"]
 
 [payload.install]
 title = "Initialize macOS Data and boot"

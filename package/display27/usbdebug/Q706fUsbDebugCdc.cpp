@@ -84,6 +84,10 @@ extern int q706f_gpu_reg_write(uint32_t reg, uint32_t val, char *out, size_t cap
 extern int q706f_gpu_iova_dump(uint64_t iova, uint32_t count, char *out, size_t cap);
 extern int q706f_gpu_3d_test(char *out, size_t cap);
 extern int q706f_gpu_wc_test(char *out, size_t cap);
+extern int q706f_hid_inject_pointer(uint32_t buttons, uint32_t px, uint32_t py);
+extern int q706f_hid_inject_wheel(int32_t dy, int32_t dx);
+extern int q706f_hid_inject_key(uint8_t modifiers, uint8_t key);
+extern int q706f_hid_inject_buttons(uint32_t mask);
 
 volatile uint32_t j716f_usb_stage = 0;
 volatile uint32_t j716f_usb_configured = 0;
@@ -816,6 +820,17 @@ static uint64_t parseHex64(const char *&p, bool *ok) {
     return v;
 }
 
+static int32_t parseSignedInt(const char *&p, bool *ok) {
+    while (*p == ' ' || *p == '\t') ++p;
+    bool neg = false;
+    if (*p == '-') { neg = true; ++p; }
+    else if (*p == '+') { ++p; }
+    bool any = false;
+    uint32_t mag = parseUint(p, &any);
+    if (ok) *ok = any;
+    return neg ? -static_cast<int32_t>(mag) : static_cast<int32_t>(mag);
+}
+
 static void handleCommand(TerminalSession &s, const char *raw) {
     while (*raw == ' ' || *raw == '\t') ++raw;
     if (!*raw) return;
@@ -824,9 +839,97 @@ static void handleCommand(TerminalSession &s, const char *raw) {
     if (strEq(raw, "ping")) {
         s.reply.writeStr("[usb] PONG TB-Q706F\r\n");
     } else if (strEq(raw, "features")) {
-        s.reply.writeStr("FEATURES: ping help status info uptime gpu gpu.regs gpu.a2d gpu.3d gpu.wc gpu.perf gpu.ib gpu.peek gpu.r gpu.w gpu.iova display fb.stats bootargs log replay log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot reboot.probe poweroff\r\n");
+        s.reply.writeStr("FEATURES: ping help status info uptime fps.snap hid.move hid.down hid.up hid.tap hid.wheel hid.key hid.btn gpu gpu.regs gpu.a2d gpu.3d gpu.wc gpu.perf gpu.ib gpu.peek gpu.r gpu.w gpu.iova display fb.stats bootargs log replay log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot reboot.probe poweroff\r\n");
     } else if (strEq(raw, "help")) {
-        s.reply.writeStr("Commands: ping status gpu gpu.regs gpu.a2d gpu.3d gpu.wc gpu.perf gpu.ib gpu.peek gpu.r gpu.w gpu.iova display fb.stats bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|fastboot|bootloader|recovery|off] reboot.probe poweroff\r\n");
+        s.reply.writeStr("Commands: ping status fps.snap hid.move/down/up/tap/wheel/key/btn gpu display fb.stats bootargs log screen.snapshot reboot [normal|fastboot|bootloader|recovery|off] poweroff\r\n");
+    } else if (strEq(raw, "fps.snap")) {
+        const uint64_t ms = nowMs();
+        snprintf(buf, sizeof(buf),
+                 "[usb] FPSSNAP: ms=%llu offers=%llu comp=%llu early=%llu fb=%u val=%u xfer=%u ret=%u to=%llu swpac_el0=%llu swpac_pat=%llu free=%uM\r\n",
+                 static_cast<unsigned long long>(ms),
+                 static_cast<unsigned long long>(native_gop_gpu_offers),
+                 static_cast<unsigned long long>(native_gop_gpu_completions),
+                 static_cast<unsigned long long>(native_legacy_early_retires),
+                 static_cast<unsigned>(native_legacy_gpu_fallbacks),
+                 static_cast<unsigned>(native_legacy_swap_validation_calls),
+                 static_cast<unsigned>(native_legacy_transfer_calls),
+                 static_cast<unsigned>(native_legacy_retirement_calls),
+                 static_cast<unsigned long long>(native_legacy_swap_timeouts),
+                 static_cast<unsigned long long>(pipa_swpac_el0_traps),
+                 static_cast<unsigned long long>(pipa_swpac_patched),
+                 vm_page_free_count >> 8);
+        s.reply.writeStr(buf);
+    } else if (strStarts(raw, "hid.move ")) {
+        const char *p = raw + 9;
+        bool ok1 = false, ok2 = false;
+        const uint32_t x = parseUint(p, &ok1);
+        const uint32_t y = parseUint(p, &ok2);
+        const int rc = (ok1 && ok2) ? q706f_hid_inject_pointer(0u, x, y) : -2;
+        snprintf(buf, sizeof(buf), "[usb] HID.MOVE: (%u,%u) rc=%d\r\n", x, y, rc);
+        s.reply.writeStr(buf);
+    } else if (strStarts(raw, "hid.down ")) {
+        const char *p = raw + 9;
+        bool ok1 = false, ok2 = false;
+        const uint32_t x = parseUint(p, &ok1);
+        const uint32_t y = parseUint(p, &ok2);
+        const int rc = (ok1 && ok2) ? q706f_hid_inject_pointer(1u, x, y) : -2;
+        snprintf(buf, sizeof(buf), "[usb] HID.DOWN: (%u,%u) rc=%d\r\n", x, y, rc);
+        s.reply.writeStr(buf);
+    } else if (strStarts(raw, "hid.up ")) {
+        const char *p = raw + 7;
+        bool ok1 = false, ok2 = false;
+        const uint32_t x = parseUint(p, &ok1);
+        const uint32_t y = parseUint(p, &ok2);
+        const int rc = (ok1 && ok2) ? q706f_hid_inject_pointer(0u, x, y) : -2;
+        snprintf(buf, sizeof(buf), "[usb] HID.UP: (%u,%u) rc=%d\r\n", x, y, rc);
+        s.reply.writeStr(buf);
+    } else if (strStarts(raw, "hid.tap ")) {
+        const char *p = raw + 8;
+        bool ok1 = false, ok2 = false;
+        const uint32_t x = parseUint(p, &ok1);
+        const uint32_t y = parseUint(p, &ok2);
+        int rc = -2;
+        if (ok1 && ok2) {
+            rc = q706f_hid_inject_pointer(0u, x, y);
+            if (rc == 0) rc = q706f_hid_inject_pointer(1u, x, y);
+            IOSleep(40u);
+            if (rc == 0) rc = q706f_hid_inject_pointer(0u, x, y);
+        }
+        snprintf(buf, sizeof(buf), "[usb] HID.TAP: (%u,%u) rc=%d\r\n", x, y, rc);
+        s.reply.writeStr(buf);
+    } else if (strStarts(raw, "hid.wheel ")) {
+        const char *p = raw + 10;
+        bool ok1 = false, ok2 = false;
+        const int32_t dy = parseSignedInt(p, &ok1);
+        const int32_t dx = parseSignedInt(p, &ok2);
+        const int rc = ok1 ? q706f_hid_inject_wheel(dy, ok2 ? dx : 0) : -2;
+        snprintf(buf, sizeof(buf), "[usb] HID.WHEEL: dy=%d dx=%d rc=%d\r\n", dy, ok2 ? dx : 0, rc);
+        s.reply.writeStr(buf);
+    } else if (strStarts(raw, "hid.key ")) {
+        const char *p = raw + 8;
+        bool ok1 = false, ok2 = false;
+        const uint8_t mod = static_cast<uint8_t>(parseHex64(p, &ok1) & 0xffu);
+        const uint8_t key = static_cast<uint8_t>(parseHex64(p, &ok2) & 0xffu);
+        int rc = -2;
+        if (ok1 && ok2) {
+            rc = q706f_hid_inject_key(mod, key);
+            IOSleep(30u);
+            if (rc == 0) rc = q706f_hid_inject_key(0u, 0u);
+        }
+        snprintf(buf, sizeof(buf), "[usb] HID.KEY: mod=0x%02x key=0x%02x rc=%d\r\n", mod, key, rc);
+        s.reply.writeStr(buf);
+    } else if (strStarts(raw, "hid.btn ")) {
+        const char *p = raw + 8;
+        bool ok1 = false;
+        const uint32_t mask = static_cast<uint32_t>(parseHex64(p, &ok1) & 0x0eu);
+        int rc = -2;
+        if (ok1) {
+            rc = q706f_hid_inject_buttons(mask);
+            IOSleep(30u);
+            if (rc == 0) rc = q706f_hid_inject_buttons(0u);
+        }
+        snprintf(buf, sizeof(buf), "[usb] HID.BTN: mask=0x%x rc=%d\r\n", mask, rc);
+        s.reply.writeStr(buf);
     } else if (strEq(raw, "info") || strEq(raw, "uptime") || strEq(raw, "status")) {
         const uint64_t ms = nowMs();
         snprintf(buf, sizeof(buf),

@@ -121,19 +121,39 @@ class Q706fMacHidInput : public IOHIDDevice {
         return static_cast<uint16_t>((static_cast<uint64_t>(value) * 32767ULL) / static_cast<uint64_t>(maxVal));
     }
 
-    IOReturn sendPointerReport(uint8_t buttons, uint16_t x, uint16_t y) {
+    IOReturn sendPointerReportRaw(uint8_t buttons, uint16_t x, uint16_t y) {
+        const uint16_t clampedX = x > 32767u ? 32767u : x;
         const uint16_t clampedY = y > 32767u ? 32767u : y;
-        const uint16_t outY = invertPointerY ? static_cast<uint16_t>(32767u - clampedY) : clampedY;
         unsigned char report[6] = {
             3,
             buttons,
-            static_cast<unsigned char>(x & 0xffu),
-            static_cast<unsigned char>((x >> 8) & 0xffu),
-            static_cast<unsigned char>(outY & 0xffu),
-            static_cast<unsigned char>((outY >> 8) & 0xffu),
+            static_cast<unsigned char>(clampedX & 0xffu),
+            static_cast<unsigned char>((clampedX >> 8) & 0xffu),
+            static_cast<unsigned char>(clampedY & 0xffu),
+            static_cast<unsigned char>((clampedY >> 8) & 0xffu),
         };
         IOBufferMemoryDescriptor *buffer = IOBufferMemoryDescriptor::withBytes(report, sizeof(report), kIODirectionNone);
         IOReturn result = buffer ? handleReport(buffer, kIOHIDReportTypeInput, 0) : kIOReturnNoMemory;
+        OSSafeReleaseNULL(buffer);
+        return result;
+    }
+
+    IOReturn sendPointerReport(uint8_t buttons, uint16_t x, uint16_t y) {
+        const uint16_t clampedY = y > 32767u ? 32767u : y;
+        const uint16_t outY = invertPointerY ? static_cast<uint16_t>(32767u - clampedY) : clampedY;
+        return sendPointerReportRaw(buttons, x, outY);
+    }
+
+    IOReturn sendWheelReport(int16_t dy, int16_t dx) {
+        unsigned char report[5] = {
+            4,
+            static_cast<unsigned char>(static_cast<uint16_t>(dy) & 0xffu),
+            static_cast<unsigned char>((static_cast<uint16_t>(dy) >> 8) & 0xffu),
+            static_cast<unsigned char>(static_cast<uint16_t>(dx) & 0xffu),
+            static_cast<unsigned char>((static_cast<uint16_t>(dx) >> 8) & 0xffu),
+        };
+        auto *buffer = IOBufferMemoryDescriptor::withBytes(report, sizeof(report), kIODirectionNone);
+        const IOReturn result = buffer ? handleReport(buffer, kIOHIDReportTypeInput, 0) : kIOReturnNoMemory;
         OSSafeReleaseNULL(buffer);
         return result;
     }
@@ -322,7 +342,13 @@ class Q706fMacHidInput : public IOHIDDevice {
     static IOReturn buttonsAction(OSObject *owner, void *mask, void *, void *, void *) {
         Q706fMacHidInput *self = OSDynamicCast(Q706fMacHidInput, owner);
         if (!self) return kIOReturnSuccess;
-        const uint32_t bits = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(mask)) & 0x0eu;
+        const uint32_t rawBits = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(mask)) & 0x0eu;
+        // Mask out BTN_POWER (0x02): emitting HID Consumer Power (0x30) puts macOS WindowServer
+        // into display-sleep with no panel-wake driver wired yet, freezing the screen.
+        if (rawBits & 0x02u) {
+            IOLog("Q706fHid: power button masked (display wake not wired; long-press PMIC reboot still active)\n");
+        }
+        const uint32_t bits = rawBits & 0x0cu;
         if ((bits & 0x0cu) == 0x0cu && !self->volumeChordDown) {
             self->volumeChordDown = true;
             if (self->volumeHeld) {
@@ -358,7 +384,62 @@ class Q706fMacHidInput : public IOHIDDevice {
         return kIOReturnSuccess;
     }
 
+    static IOReturn injectPointerAction(OSObject *owner, void *a0, void *a1, void *a2, void *) {
+        Q706fMacHidInput *self = OSDynamicCast(Q706fMacHidInput, owner);
+        if (!self) return kIOReturnNotReady;
+        const uint8_t btns = static_cast<uint8_t>(reinterpret_cast<uintptr_t>(a0) & 0x7u);
+        const uint16_t hx = scaleCoord(static_cast<int>(reinterpret_cast<uintptr_t>(a1)), 2559);
+        const uint16_t hy = scaleCoord(static_cast<int>(reinterpret_cast<uintptr_t>(a2)), 1599);
+        return self->sendPointerReportRaw(btns, hx, hy);
+    }
+
+    static IOReturn injectWheelAction(OSObject *owner, void *a0, void *a1, void *, void *) {
+        Q706fMacHidInput *self = OSDynamicCast(Q706fMacHidInput, owner);
+        if (!self) return kIOReturnNotReady;
+        const int16_t dy = static_cast<int16_t>(reinterpret_cast<intptr_t>(a0));
+        const int16_t dx = static_cast<int16_t>(reinterpret_cast<intptr_t>(a1));
+        return self->sendWheelReport(dy, dx);
+    }
+
+    static IOReturn injectKeyAction(OSObject *owner, void *a0, void *a1, void *, void *) {
+        Q706fMacHidInput *self = OSDynamicCast(Q706fMacHidInput, owner);
+        if (!self) return kIOReturnNotReady;
+        const uint8_t mod = static_cast<uint8_t>(reinterpret_cast<uintptr_t>(a0) & 0xffu);
+        const uint8_t key = static_cast<uint8_t>(reinterpret_cast<uintptr_t>(a1) & 0xffu);
+        return self->sendKeyboardReport(mod, key);
+    }
+
 public:
+    static Q706fMacHidInput *volatile gPrimaryInstance;
+
+    IOReturn injectPointerPx(uint32_t buttons, uint32_t px, uint32_t py) {
+        if (!inputLoop) return kIOReturnNotReady;
+        return inputLoop->runAction(&Q706fMacHidInput::injectPointerAction, this,
+                                    reinterpret_cast<void *>(static_cast<uintptr_t>(buttons)),
+                                    reinterpret_cast<void *>(static_cast<uintptr_t>(px)),
+                                    reinterpret_cast<void *>(static_cast<uintptr_t>(py)));
+    }
+
+    IOReturn injectWheel(int32_t dy, int32_t dx) {
+        if (!inputLoop) return kIOReturnNotReady;
+        return inputLoop->runAction(&Q706fMacHidInput::injectWheelAction, this,
+                                    reinterpret_cast<void *>(static_cast<intptr_t>(dy)),
+                                    reinterpret_cast<void *>(static_cast<intptr_t>(dx)));
+    }
+
+    IOReturn injectKey(uint8_t modifiers, uint8_t key) {
+        if (!inputLoop) return kIOReturnNotReady;
+        return inputLoop->runAction(&Q706fMacHidInput::injectKeyAction, this,
+                                    reinterpret_cast<void *>(static_cast<uintptr_t>(modifiers)),
+                                    reinterpret_cast<void *>(static_cast<uintptr_t>(key)));
+    }
+
+    IOReturn injectButtons(uint32_t mask) {
+        if (!inputLoop) return kIOReturnNotReady;
+        return inputLoop->runAction(&Q706fMacHidInput::buttonsAction, this,
+                                    reinterpret_cast<void *>(static_cast<uintptr_t>(mask)));
+    }
+
     IOWorkLoop *getWorkLoop() const override { return inputLoop; }
     OSString *newTransportString() const override { return OSString::withCString("SPI"); }
     OSString *newManufacturerString() const override {
@@ -420,11 +501,13 @@ public:
             OSSafeReleaseNULL(volumeHoldTimer);
         }
         native_buttons_set_sink(&Q706fMacHidInput::buttonsNotify, this);
+        __atomic_store_n(&gPrimaryInstance, this, __ATOMIC_RELEASE);
         native_hid_input_observed(2, 0);
         return true;
     }
 
     void stop(IOService *provider) override {
+        if (!touchRole) __atomic_store_n(&gPrimaryInstance, static_cast<Q706fMacHidInput *>(nullptr), __ATOMIC_RELEASE);
         if (scrollTimer) {
             scrollTimer->cancelTimeout();
             inputLoop->removeEventSource(scrollTimer);
@@ -447,6 +530,28 @@ public:
 };
 
 OSDefineMetaClassAndStructors(Q706fMacHidInput, IOHIDDevice)
+
+Q706fMacHidInput *volatile Q706fMacHidInput::gPrimaryInstance = nullptr;
+
+extern "C" int q706f_hid_inject_pointer(uint32_t buttons, uint32_t px, uint32_t py) {
+    Q706fMacHidInput *inst = __atomic_load_n(&Q706fMacHidInput::gPrimaryInstance, __ATOMIC_ACQUIRE);
+    return inst ? static_cast<int>(inst->injectPointerPx(buttons, px, py)) : -1;
+}
+
+extern "C" int q706f_hid_inject_wheel(int32_t dy, int32_t dx) {
+    Q706fMacHidInput *inst = __atomic_load_n(&Q706fMacHidInput::gPrimaryInstance, __ATOMIC_ACQUIRE);
+    return inst ? static_cast<int>(inst->injectWheel(dy, dx)) : -1;
+}
+
+extern "C" int q706f_hid_inject_key(uint8_t modifiers, uint8_t key) {
+    Q706fMacHidInput *inst = __atomic_load_n(&Q706fMacHidInput::gPrimaryInstance, __ATOMIC_ACQUIRE);
+    return inst ? static_cast<int>(inst->injectKey(modifiers, key)) : -1;
+}
+
+extern "C" int q706f_hid_inject_buttons(uint32_t mask) {
+    Q706fMacHidInput *inst = __atomic_load_n(&Q706fMacHidInput::gPrimaryInstance, __ATOMIC_ACQUIRE);
+    return inst ? static_cast<int>(inst->injectButtons(mask)) : -1;
+}
 
 extern "C" IOService *native_hid_input_allocate(void) { return new Q706fMacHidInput; }
 extern "C" IOService *native_hid_touch_allocate(void) {
