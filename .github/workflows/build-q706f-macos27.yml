@@ -253,7 +253,7 @@ jobs:
           VENV="$PWD/unixnu/.cache/mesa-a650-venv"
           PIN="85fda3b36405bcaea8bffc64aa4f2651dc90770d"
           python3 -m venv "$VENV"
-          "$VENV/bin/pip" install -q --upgrade pip meson mako pyyaml
+          "$VENV/bin/pip" install -q --upgrade pip meson mako pyyaml packaging
           mkdir -p "$MESA_SRC"
           git init -q "$MESA_SRC"
           git -C "$MESA_SRC" fetch --depth 1 https://gitlab.freedesktop.org/mesa/mesa.git "$PIN"
