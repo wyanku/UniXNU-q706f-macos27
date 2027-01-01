@@ -13,11 +13,10 @@ ownership and VNOP_FSYNC before returning to launchd. Non-fatal on error.
 
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -9170,6 +9170,80 @@
- 	    "/System/Library/Extensions/NativeAdrenoMetal.bundle/Contents/Info.plist", &native_gpu_addon_stage, &native_gpu_addon_status);
- 	printf("owner Data: GPU addon %d files, %d written, %d failed; Extensions stage %d, status %d\n", native_gpu_addon_files,
- 	    native_gpu_addon_written, native_gpu_addon_failed, native_gpu_addon_stage, native_gpu_addon_status);
-+}
+@@ -10496,6 +10496,80 @@
+ 	kfree_data(c.w, sizeof(*c.w));
+ 	vnode_put(src);
+ }
 +
 +extern int j716f_skip_setup_plist(unsigned, const char **, const uint8_t **, unsigned *);
 +volatile uint32_t q706f_lite_policy_written = 0;
@@ -91,13 +90,14 @@ ownership and VNOP_FSYNC before returning to launchd. Non-fatal on error.
 +	q706f_lite_policy_err = err;
 +	printf("[Q706F lite-launchd] lite=%u no_wd=%u wrote=%u failed=%u err=%d\n",
 +	    lite, no_wd, written, failed, err);
- }
++}
  
- /* The owner Data mount of native_owner_data_prepare at the macOS mount point, then the firmlinks. The
-@@ -9233,6 +9307,7 @@
- 	if (!error) native_owner_data_stage = 5;
- 	if (!error) native_owner_macos_cryptex_view(p, scratch);
- 	if (!error) native_owner_macos_gpu_addon(p, scratch);
+ static int
+ native_owner_macos_data_prepare(proc_t p, user_addr_t scratch)
+@@ -10577,6 +10651,7 @@
+ 	if (!error) native_owner_macos_boot_shims(p, scratch);
+ 	if (!error) native_gpu_addon_release();
+ 	if (!error) native_owner_macos_materialize_library_apple();
 +	if (!error) native_owner_macos_lite_policy(p, scratch);
  done:
  	if (data_root) vnode_put(data_root);
