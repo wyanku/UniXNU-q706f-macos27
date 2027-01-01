@@ -72,6 +72,7 @@ volatile uint64_t pipa_swpac_ldapr;
 volatile uint64_t pipa_swpac_fcma;
 volatile uint64_t pipa_swpac_flagm;
 volatile uint64_t pipa_swpac_frintts;
+volatile uint64_t pipa_swpac_pacga;
 static volatile uint32_t gUnhandledEl0Count;
 static volatile uint32_t gUnhandledEl0Insn;
 static volatile uint64_t gUnhandledEl0Pc;
@@ -419,7 +420,7 @@ static inline bool swpacIsPatchedNativeInsn(uint32_t insn) {
             (insn & 0xfffffc1fu) == 0xd61f0000u || (insn & 0xfffffc1fu) == 0xd63f0000u ||
             (insn & 0xffc00000u) == 0xf9400000u || (insn & 0xffe00c00u) == 0xf8400000u ||
             (insn & 0xffe00c00u) == 0xf8400c00u || (insn & 0x3ffffc00u) == 0x08dffc00u || (insn & 0x3ffffc00u) == 0x089ffc00u ||
-            (insn & 0xffffffe0u) == 0xaa1f03e0u);
+            (insn & 0xffffffe0u) == 0xaa1f03e0u || (insn & 0xfffffc00u) == 0xd3607c00u);
 }
 
 extern "C" int pipa_swpac_handle_sleh_ctx(void *arm_saved_state, void *arm_neon_state, uint64_t esr, int is_el1) {
@@ -552,6 +553,9 @@ extern "C" int pipa_swpac_handle_sleh_ctx(void *arm_saved_state, void *arm_neon_
         : (incRelaxed(&pipa_swpac_el0_traps) + __atomic_load_n(&pipa_swpac_el1_traps, __ATOMIC_RELAXED));
 
     switch (res.op) {
+    case SWPAC_OP_PACGA:
+        incRelaxed(&pipa_swpac_pacga);
+        break;
     case SWPAC_OP_LDRAA:
     case SWPAC_OP_LDRAB:
         incRelaxed(&pipa_swpac_ldraa);

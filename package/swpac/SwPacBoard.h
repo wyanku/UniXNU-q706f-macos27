@@ -522,7 +522,6 @@ static inline int swpac_op_is_neon_crypto(enum swpac_op op) {
 static inline int swpac_op_patchable(enum swpac_op op) {
     switch (op) {
     case SWPAC_OP_NONE:
-    case SWPAC_OP_PACGA:
     case SWPAC_OP_ERETAA:
     case SWPAC_OP_ERETAB:
     case SWPAC_OP_FJCVTZS:
@@ -1481,7 +1480,12 @@ static inline void swpac_emulate_decoded(struct swpac_cpu_state *st,
         uint64_t mod  = swpac_read_gpr_sp(st, d.rm);
         uint64_t klo  = cfg ? cfg->keys[SWPAC_KEY_GA].lo : 0ULL;
         uint64_t khi  = cfg ? cfg->keys[SWPAC_KEY_GA].hi : 0ULL;
-        uint64_t mac  = swpac_qarma64(data, mod, klo, khi) & 0xFFFFFFFF00000000ULL;
+        // Stage-7b (from 7HE-W0R1D pipa): in canonical mode an EL0 PACGA computes the exact
+        // same value as the Tier-2 rewritten instruction (LSL Xd, Xn, #32), so emulated and
+        // rewritten sites always agree (low 32 bits zero, high 32 bits = low 32 bits of Xn).
+        uint64_t mac  = (cfg && cfg->mode == SWPAC_MODE_CANONICAL && !st->is_el1)
+                            ? (data << 32)
+                            : (swpac_qarma64(data, mod, klo, khi) & 0xFFFFFFFF00000000ULL);
         swpac_write_gpr_xzr(st, d.rd, mac);
         st->pc += 4ULL;
         res->status = SWPAC_RES_OK;

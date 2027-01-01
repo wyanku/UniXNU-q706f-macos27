@@ -196,9 +196,17 @@ static inline int swpac_compute_rewrite(uint32_t insn, int canonical_mode,
         return plan->rc;
     }
 
-    // 1. Explicitly refused ARMv8.3+ instructions: ERETAA/ERETAB, PACGA, FJCVTZS.
+    // Stage-7b (from 7HE-W0R1D pipa): EL0 PACGA Xd, Xn, Xm -> LSL Xd, Xn, #32 (0xD3607C00 | Rd | Rn<<5),
+    // matching SwPacBoard.h EL0 canonical emulation. EL1 PACGA is strictly refused in swpac_patcher_apply().
+    if ((insn & SWPAC_MASK_PACGA) == SWPAC_VAL_PACGA) {
+        plan->new_insn = 0xD3607C00u | (insn & 0x3ffu);
+        plan->kind     = SWPAC_RW_NOP_PAC;
+        plan->rc       = SWPAC_PATCH_OK;
+        return plan->rc;
+    }
+
+    // 1. Explicitly refused ARMv8.3+ instructions: ERETAA/ERETAB, FJCVTZS.
     if (insn == SWPAC_INSN_ERETAA || insn == SWPAC_INSN_ERETAB ||
-        (insn & SWPAC_MASK_PACGA) == SWPAC_VAL_PACGA ||
         (insn & SWPAC_MASK_FJCVTZS) == SWPAC_VAL_FJCVTZS) {
         plan->rc = SWPAC_PATCH_ERR_OPNOTSUPP;
         return plan->rc;
@@ -459,6 +467,11 @@ static inline int swpac_patcher_apply(int enabled, uint64_t va, uint32_t orig_in
     if ((va & 3ULL) != 0ULL) {
         if (st) st->refused_fault++;
         return SWPAC_PATCH_ERR_ALIGN;
+    }
+
+    if (is_el1 && (orig_insn & SWPAC_MASK_PACGA) == SWPAC_VAL_PACGA) {
+        if (st) st->refused_opcode++;
+        return SWPAC_PATCH_ERR_OPNOTSUPP;
     }
 
     swpac_rewrite_plan_t plan;
