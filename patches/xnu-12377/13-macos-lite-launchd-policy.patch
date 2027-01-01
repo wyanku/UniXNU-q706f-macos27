@@ -13,7 +13,7 @@ ownership and VNOP_FSYNC before returning to launchd. Non-fatal on error.
 
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -9170,6 +9170,73 @@
+@@ -9170,6 +9170,80 @@
  	    "/System/Library/Extensions/NativeAdrenoMetal.bundle/Contents/Info.plist", &native_gpu_addon_stage, &native_gpu_addon_status);
  	printf("owner Data: GPU addon %d files, %d written, %d failed; Extensions stage %d, status %d\n", native_gpu_addon_files,
  	    native_gpu_addon_written, native_gpu_addon_failed, native_gpu_addon_stage, native_gpu_addon_status);
@@ -94,7 +94,7 @@ ownership and VNOP_FSYNC before returning to launchd. Non-fatal on error.
  }
  
  /* The owner Data mount of native_owner_data_prepare at the macOS mount point, then the firmlinks. The
-@@ -9233,6 +9300,7 @@
+@@ -9233,6 +9307,7 @@
  	if (!error) native_owner_data_stage = 5;
  	if (!error) native_owner_macos_cryptex_view(p, scratch);
  	if (!error) native_owner_macos_gpu_addon(p, scratch);
