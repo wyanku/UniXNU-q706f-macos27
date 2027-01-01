@@ -176,12 +176,20 @@ def main() -> int:
         'cargo_env RUSTFLAGS -rcpc2',
     )
 
-    # 7. Define -DNM_V2_PIPA on ObjC++ bundle link (enables pipa_scanout.mm compressed UBWC handoff)
+    # 7. Define -DNM_V2_PIPA and optional weak-lookup scanout symbols on ObjC++ bundle link
     s = replace_once(
         s,
         "        tools['clang++'], *objcxx_flags, '-std=c++20', '-fobjc-arc', '-Wno-deprecated-declarations', '-bundle',",
         "        tools['clang++'], *objcxx_flags, '-std=c++20', '-fobjc-arc', '-Wno-deprecated-declarations', '-DNM_V2_PIPA', '-bundle',",
         'link_cmd -DNM_V2_PIPA',
+    )
+    s = replace_once(
+        s,
+        "        '-Wl,-dead_strip', f'-Wl,-map,{link_map}',",
+        "        '-Wl,-dead_strip', f'-Wl,-map,{link_map}',\n"
+        "        '-Wl,-U,_nmb_scanout_convert_air', '-Wl,-U,_native_bridge_metal_library_with_air',\n"
+        "        '-Wl,-U,_NBWaitInFlight', '-Wl,-U,_NBTraceSwap',",
+        'link_cmd scanout -Wl,-U symbols',
     )
 
     # 8. Tier-1 static ARM64e SW-PAC rewrite + LC_SYMTAB alignment check before Mach-O audit & codesign
