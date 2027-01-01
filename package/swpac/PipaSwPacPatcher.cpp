@@ -31,9 +31,13 @@ int PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_arg);
 int proc_selfpid(void);
 void proc_selfname(char *buf, int size);
 int pipa_swpac_pa_is_cs_ready(uint64_t pa) __attribute__((weak_import));
+uint64_t pipa_swpac_main_header_va(void) __attribute__((weak_import));
+extern volatile uint64_t pipa_swpac_cs_refusals[7] __attribute__((weak_import));
 int snprintf(char *, unsigned long, const char *, ...);
 
 char native_swpac_patcher_row[160];
+char native_swpac_exe_row[160];
+char native_swpac_flt_row[224];
 volatile uint32_t native_swpac_patcher_stats[18];
 }
 
@@ -42,6 +46,7 @@ namespace {
 volatile uint32_t gPatcherClaimed = 0u;
 volatile uint32_t gPatcherReady   = 0u;
 volatile uint32_t gPatcherEnabled    = 0u;
+volatile uint32_t gMainExe           = 0u;
 volatile uint32_t gStandaloneEnabled = 0u;
 volatile uint32_t gBatchEnabled      = 0u;
 volatile uint32_t gCsRelaxEnabled    = 0u;
@@ -51,7 +56,14 @@ volatile uint32_t gFaultBounds       = 0u;
 volatile uint32_t gFaultCs           = 0u;
 volatile uint32_t gFaultAlias        = 0u;
 volatile uint32_t gStandalonePatched = 0u;
+volatile uint64_t gExePatched        = 0u;
+volatile uint64_t gExeHeader         = 0u;
+volatile uint64_t gOutsideRefused    = 0u;
 swpac_patcher_stats_t gStats = {};
+
+int userRead32(void *, uint64_t va, uint32_t *out) {
+    return pipa_swpac_atomic_read_el0_insn(va, out) == 0 ? 0 : -1;
+}
 
 // Lock-free hardware VA -> PA translation via ARM64 `AT S1E0R` / `AT S1E1R` + `PAR_EL1`.
 int xnuVaToPa(void *, uint64_t va, int is_el1, uint64_t *pa_out) {
@@ -259,13 +271,13 @@ void noteBlockedVaLo(void) {
 
 void formatRow() {
     snprintf(native_swpac_patcher_row, sizeof(native_swpac_patcher_row),
-             "en=%u tot=%u ui=%u ret=%u br=%u blr=%u nop=%u ldr=%u lrc=%u ps=%u blk=%u:%s ref(op=%u c=%u f=%u[%u/%u/%u/%u])",
-             gPatcherEnabled, gStats.patched_total, gStandalonePatched,
+             "en=%u m=%u tot=%u exe=%llu hdr=%llu ret=%u br=%u blr=%u nop=%u ldr=%u lrc=%u ps=%u ref(op=%u c=%u f=%u[%u/%u/%u/%u])",
+             gPatcherEnabled, gMainExe, gStats.patched_total,
+             static_cast<unsigned long long>(gExePatched),
+             static_cast<unsigned long long>(gExeHeader),
              gStats.patched_ret, gStats.patched_br, gStats.patched_blr,
              gStats.patched_nop, gStats.patched_ldraa, gStats.patched_ldapr,
              gStats.patched_pstate,
-             __atomic_load_n(&gBlockedVaLoHits, __ATOMIC_RELAXED),
-             gBlockedVaLoComm[0] ? gBlockedVaLoComm : "-",
              gStats.refused_opcode, gStats.refused_cas, gStats.refused_fault,
              gFaultPar, gFaultBounds, gFaultCs, gFaultAlias);
 }
@@ -280,6 +292,7 @@ extern "C" void pipa_swpac_patcher_init(void) {
     }
     uint32_t rewrite = 0u;
     if (PE_parse_boot_argn("sw-pac-rewrite", &rewrite, sizeof(rewrite)) && rewrite != 0u) {
+        __atomic_store_n(&gMainExe, rewrite >= 2u ? 1u : 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&gPatcherEnabled, 1u, __ATOMIC_RELEASE);
     }
     uint32_t standalone = 0u;
@@ -360,31 +373,46 @@ extern "C" int pipa_swpac_try_patch(uint64_t va, uint32_t orig_insn,
         }
     }
 
-    // Allow EL0 Tier 2 patching on uncompressed dyld_shared_cache [0x180000000, 0x380000000).
-    // Keep standalone 64-bit Mach-O executables [0x100000000, 0x180000000) strictly opt-in:
-    //   sw-pac-standalone=0       -> disabled (default; avoids launchd/xpcproxy spawn loop in boot_id=1b7f472b)
-    //   sw-pac-standalone=1       -> allow all PIDs >= 25 (legacy opt-in)
-    //   sw-pac-standalone=<N>=2+  -> per-trap PID floor (e.g. 160 skips launchd/xpcproxy/amfid while patching WindowServer+)
-    uint32_t standaloneCfg = __atomic_load_n(&gStandaloneEnabled, __ATOMIC_ACQUIRE);
-    int allowStandalone = 0;
-    if (!is_el1 && va >= SWPAC_EL0_STANDALONE_MIN && va < SWPAC_EL0_SHARED_CACHE_MIN) {
-        if (standaloneCfg == 1u) {
-            allowStandalone = 1;
-        } else if (standaloneCfg == 0u) {
-            // Default safe mode: allow ONLY verified long-lived UI/compositor processes (WindowServer,
-            // Dock, Finder, ControlCenter, Safari, etc.); strictly excludes launchd/xpcproxy/amfid.
-            if (isSafeStandaloneUiProcess()) {
-                allowStandalone = 1;
+    // Allow EL0 Tier 2 patching on dyld_shared_cache [0x180000000, 0x380000000).
+    // With sw-pac-rewrite=2 (gMainExe=1), also safely rewrite code pages outside DSC
+    // (main executables, bundles, extensions, and anonymous/JIT pages via 12/17 patches)
+    // while strictly preserving Mach-O header pages via swpac_main_exe_va_allowed().
+    const bool outsideRegion = !is_el1 && (va < SWPAC_EL0_SHARED_CACHE_MIN || va >= SWPAC_EL0_SHARED_CACHE_MAX);
+    bool outsideAllowed = false;
+    if (outsideRegion) {
+        if (__atomic_load_n(&gMainExe, __ATOMIC_ACQUIRE) != 0u && &pipa_swpac_main_header_va != nullptr) {
+            outsideAllowed = swpac_main_exe_va_allowed(va, pipa_swpac_main_header_va(), userRead32, nullptr) != 0;
+            if (!outsideAllowed) {
+                __atomic_fetch_add(&gExeHeader, 1u, __ATOMIC_RELAXED);
             }
-        } else if (standaloneCfg < 999999u && proc_selfpid() >= static_cast<int>(standaloneCfg)) {
-            allowStandalone = 1;
+        } else if (va >= SWPAC_EL0_STANDALONE_MIN && va < SWPAC_EL0_SHARED_CACHE_MIN) {
+            uint32_t standaloneCfg = __atomic_load_n(&gStandaloneEnabled, __ATOMIC_ACQUIRE);
+            if (standaloneCfg == 1u) {
+                outsideAllowed = true;
+            } else if (standaloneCfg == 0u) {
+                outsideAllowed = isSafeStandaloneUiProcess();
+            } else if (standaloneCfg < 999999u && proc_selfpid() >= static_cast<int>(standaloneCfg)) {
+                outsideAllowed = true;
+            }
         }
-    }
-    if (!is_el1 && !swpac_patcher_el0_va_allowed(va, allowStandalone)) {
-        if (va >= SWPAC_EL0_STANDALONE_MIN && va < SWPAC_EL0_SHARED_CACHE_MIN) {
-            noteBlockedVaLo();
+        if (!outsideAllowed) {
+            const uint64_t n = __atomic_add_fetch(&gOutsideRefused, 1u, __ATOMIC_RELAXED);
+            if (va >= SWPAC_EL0_STANDALONE_MIN && va < SWPAC_EL0_SHARED_CACHE_MIN) {
+                noteBlockedVaLo();
+            }
+            if (n == 1u || (n & 0xffffu) == 0u) {
+                char who[17] = {};
+                proc_selfname(who, sizeof(who));
+                snprintf(native_swpac_exe_row, sizeof(native_swpac_exe_row),
+                         "n=%llu exe=%llu hdr=%llu va=%llx insn=%08x pid=%d %s",
+                         static_cast<unsigned long long>(n),
+                         static_cast<unsigned long long>(gExePatched),
+                         static_cast<unsigned long long>(gExeHeader),
+                         static_cast<unsigned long long>(va),
+                         orig_insn, proc_selfpid(), who);
+            }
+            return SWPAC_PATCH_ERR_DISABLED;
         }
-        return SWPAC_PATCH_ERR_DISABLED;
     }
 
     const swpac_patcher_ops_t ops = {
@@ -407,9 +435,26 @@ extern "C" int pipa_swpac_try_patch(uint64_t va, uint32_t orig_insn,
     // Accumulate lock-free atomic counters so concurrent EL0/EL1 traps on SMP never lose counts.
     if (delta.patched_total) {
         __atomic_fetch_add(&gStats.patched_total, delta.patched_total, __ATOMIC_RELAXED);
-        if (allowStandalone) {
+        if (outsideRegion) {
             __atomic_fetch_add(&gStandalonePatched, delta.patched_total, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&gExePatched, delta.patched_total, __ATOMIC_RELAXED);
         }
+    }
+    if (delta.refused_fault) {
+        const uint32_t flts = __atomic_add_fetch(&gStats.refused_fault, delta.refused_fault, __ATOMIC_RELAXED);
+        if (flts == 1u || (flts & 0x3ffffu) == 0u) {
+            const volatile uint64_t *r = (&pipa_swpac_cs_refusals != nullptr) ? pipa_swpac_cs_refusals : nullptr;
+            char who[17] = {};
+            proc_selfname(who, sizeof(who));
+            snprintf(native_swpac_flt_row, sizeof(native_swpac_flt_row),
+                     "n=%u par=%u bnd=%u cs=%u ali=%u r0=%llu rcs=%llu rbsy=%llu va=%llx pid=%d %s",
+                     flts, gFaultPar, gFaultBounds, gFaultCs, gFaultAlias,
+                     r ? static_cast<unsigned long long>(r[0]) : 0ULL,
+                     r ? static_cast<unsigned long long>(r[1] + r[2] + r[3] + r[4] + r[6]) : 0ULL,
+                     r ? static_cast<unsigned long long>(r[5]) : 0ULL,
+                     static_cast<unsigned long long>(va), proc_selfpid(), who);
+        }
+        delta.refused_fault = 0u;
     }
     if (delta.patched_el0)     __atomic_fetch_add(&gStats.patched_el0,     delta.patched_el0,     __ATOMIC_RELAXED);
     if (delta.patched_el1)     __atomic_fetch_add(&gStats.patched_el1,     delta.patched_el1,     __ATOMIC_RELAXED);

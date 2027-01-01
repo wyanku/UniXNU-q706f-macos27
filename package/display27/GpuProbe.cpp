@@ -52,6 +52,7 @@
 extern "C" {
 #include "GpuPowerBoard.h"
 #include "A650Gmu.h"
+#include "SysCache.h"
 extern const uint8_t native_gpu_gmu_firmware[] __attribute__((weak_import));
 extern const uint32_t native_gpu_gmu_firmware_size __attribute__((weak_import));
 extern const uint8_t native_gpu_sqe_firmware[] __attribute__((weak_import));
@@ -109,6 +110,7 @@ enum {kRowSummary, kRowGcc, kRowGpucc, kRowSmmu, kRowClk, kRowClk2, kRowGmu, kRo
       kRowPublish, kRowMetal, kRowLive, kRowHang, kRowHang2, kRowFaults, kRowUche, kRowTiling, kRows};
 extern "C" {
 char native_gpu_rows[kRows][120];
+char q706f_llcc_row[160];
 volatile uint32_t native_gpu_changes;
 volatile uint32_t native_gpu_step;
 struct gpb_result native_gpu_result;
@@ -1818,7 +1820,54 @@ void memBench() {
 
 char gWcDiagRow[256] = "[usb] WC: disabled (known kernel_task pmap deadlock)\r\n";
 
+IOMemoryMap *gLlccMap = nullptr;
+volatile uint32_t *gLlcc = nullptr;
+uint32_t llccRead(void *, uint32_t at) {
+    const uint32_t v = gLlcc[at / 4u];
+    __asm__ volatile("dsb sy" ::: "memory");
+    return v;
+}
+void llccWrite(void *, uint32_t at, uint32_t v) {
+    __asm__ volatile("dsb sy" ::: "memory");
+    gLlcc[at / 4u] = v;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+void llccDelay(void *, uint32_t us) { IODelay(us); }
+const llcc_io kLlccIo = {nullptr, llccRead, llccWrite, llccDelay};
+
+bool llccMap() {
+    if (gLlcc) return true;
+    IODeviceMemory *mem = IODeviceMemory::withRange(LLCC_PHYS, LLCC_PHYS_SIZE);
+    if (!mem) return false;
+    gLlccMap = mem->map(kIOMapAnywhere | kIOMapInhibitCache);
+    mem->release();
+    if (gLlccMap) gLlcc = reinterpret_cast<volatile uint32_t *>(gLlccMap->getVirtualAddress());
+    return gLlcc != nullptr;
+}
+
+int llccApply(unsigned mask) {
+    return llccMap() ? llcc_set(&kLlccIo, mask) : -2;
+}
+
+int llccFormat(char *buf, size_t n) {
+    if (!llccMap()) return snprintf(buf, n, "not mapped");
+    return snprintf(buf, n, "known=%d cpu=%x walk=%x write=%x attr1=%x",
+                    llcc_known(&kLlccIo), llcc_state(&kLlccIo, 0),
+                    llcc_state(&kLlccIo, 1), llcc_state(&kLlccIo, 2),
+                    llccRead(nullptr, LLCC_ATTR + 12u));
+}
+
 void gpuThread(void *, wait_result_t) {
+    // Activate SM8250 3 MiB LLCC system cache slices (CPU, SMMU table walk, write cache) immediately.
+    // Kill-switch: pipa-llcc=0 leaves them at firmware default.
+    unsigned llccMask = 7u;
+    PE_parse_boot_argn("pipa-llcc", &llccMask, sizeof llccMask);
+    const int llccRc = llccApply(llccMask & 7u);
+    char llccRep[112] = "";
+    llccFormat(llccRep, sizeof llccRep);
+    snprintf(q706f_llcc_row, sizeof q706f_llcc_row, "mask=0x%x rc=%d %s", llccMask & 7u, llccRc, llccRep);
+    IOLog("Q706fLlcc: %s\n", q706f_llcc_row);
+
     unsigned recover = 1u;
     PE_parse_boot_argn("pipa-gpu-recover", &recover, sizeof recover);
     if (recover) {

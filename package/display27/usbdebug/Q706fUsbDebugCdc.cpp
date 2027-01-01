@@ -37,6 +37,11 @@ extern unsigned int vm_page_active_count;
 /* Strongly defined by GpuProbe.cpp, Q706fDisplayProbe.cpp, NativeGOPPresenter.cpp, NativeLegacyDisplay.cpp, Q706fThermal.cpp, ArmCpu.cpp, PipaSwPac.cpp, and input drivers */
 extern char native_gpu_rows[31][120];
 extern char q706f_gpu_tiling_row[120];
+extern char q706f_llcc_row[160];
+extern char pipa_swpac_row[160];
+extern char native_swpac_patcher_row[160];
+extern char native_swpac_exe_row[160];
+extern char native_swpac_flt_row[224];
 extern char native_thermal_row[160];
 extern char native_touch_rows[3][120];
 extern char native_buttons_row[120];
@@ -677,7 +682,7 @@ static void dumpDisplayToReply(TerminalSession &s) {
 }
 
 static void dumpGpuToReply(TerminalSession &s) {
-    char buf[192];
+    char buf[288];
     snprintf(buf, sizeof(buf), "[usb] GPU: step=%u\r\n", static_cast<unsigned>(native_gpu_step));
     s.reply.writeStr(buf);
     for (unsigned i = 0; i < 31u; ++i) {
@@ -712,6 +717,26 @@ static void dumpGpuToReply(TerminalSession &s) {
              static_cast<unsigned long long>(pipa_swpac_patched),
              static_cast<unsigned long long>(pipa_swpac_fast_hits));
     s.reply.writeStr(buf);
+    if (pipa_swpac_row[0]) {
+        snprintf(buf, sizeof(buf), "[usb] SWPAC2: %.159s\r\n", pipa_swpac_row);
+        s.reply.writeStr(buf);
+    }
+    if (native_swpac_patcher_row[0]) {
+        snprintf(buf, sizeof(buf), "[usb] SWPAC_RW: %.159s\r\n", native_swpac_patcher_row);
+        s.reply.writeStr(buf);
+    }
+    if (native_swpac_exe_row[0]) {
+        snprintf(buf, sizeof(buf), "[usb] SWPAC_EXE: %.159s\r\n", native_swpac_exe_row);
+        s.reply.writeStr(buf);
+    }
+    if (native_swpac_flt_row[0]) {
+        snprintf(buf, sizeof(buf), "[usb] SWPAC_FLT: %.223s\r\n", native_swpac_flt_row);
+        s.reply.writeStr(buf);
+    }
+    if (q706f_llcc_row[0]) {
+        snprintf(buf, sizeof(buf), "[usb] LLCC: %.159s\r\n", q706f_llcc_row);
+        s.reply.writeStr(buf);
+    }
     if (native_thermal_row[0]) {
         snprintf(buf, sizeof(buf), "[usb] THERMAL: %.159s\r\n", native_thermal_row);
         s.reply.writeStr(buf);
