@@ -129,8 +129,10 @@ static inline void pipa_eth_rx_packet(void *, size_t, pipa_wifi_pkt_reader_fn) {
 static inline void pipa_eth_rx_flush(void) {}
 static inline void pipa_eth_set_link(int, uint64_t) {}
 static inline void pipa_eth_set_mac(const uint8_t[6]) {}
+static inline int pipa_eth_ifname(char *) { return 0; }
 static inline int pipa_eth_apply_mac(void) { return 0; }
 static inline void pipa_airport_start(uint32_t) {}
+static inline void pipa_airport_tick(void) {}
 static inline void pipa_airport_scan_done(void) {}
 static inline void pipa_airport_connect_done(int) {}
 static inline void pipa_airport_link_lost(int) {}
