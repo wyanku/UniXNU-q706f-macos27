@@ -190,7 +190,10 @@ jobs:
           python3 q706f-overlay/scripts/patch_nativemetal_builder.py \
             --builder unixnu/scripts/build-native-metal-plugin.py \
             --rewriter "${{ github.workspace }}/device/scripts/rewrite-arm64e-pac.py" \
-            --adreno-abi-dir "${{ github.workspace }}/unixnu/drivers/Adreno740"
+            --adreno-abi-dir "${{ github.workspace }}/unixnu/drivers/Adreno740" \
+            --mesa-src "${{ github.workspace }}/unixnu/.cache/mesa-a650" \
+            --mesa-arm64e "${{ github.workspace }}/unixnu/build/mesa-a650-arm64e" \
+            --mesa-venv "${{ github.workspace }}/unixnu/.cache/mesa-a650-venv"
 
           # 7. Apply Q706F dual-boot GPT, big-core scheduler (14/22) & arm64e kernel patches
           python3 q706f-overlay/patches/apply_q706f_macos_part_patch.py --device device

@@ -26,26 +26,34 @@ def main() -> int:
     ap.add_argument('--builder', type=Path, required=True, help='Path to unixnu/scripts/build-native-metal-plugin.py')
     ap.add_argument('--rewriter', type=Path, required=True, help='Path to device/scripts/rewrite-arm64e-pac.py')
     ap.add_argument('--adreno-abi-dir', type=Path, required=True, help='Path to unixnu/drivers/Adreno740 (for NativeAdrenoABI.h)')
+    ap.add_argument('--mesa-src', type=Path, required=True, help='Absolute path to plain Mesa 85fda3b+Mesa.patch checkout')
+    ap.add_argument('--mesa-arm64e', type=Path, required=True, help='Absolute path to prebuilt arm64e Mesa build dir')
+    ap.add_argument('--mesa-venv', type=Path, required=True, help='Absolute path to Mesa meson/mako python venv')
     args = ap.parse_args()
 
     p = args.builder
     s = p.read_text(encoding='utf-8')
 
-    # 1. Point Mesa source & arm64e build to plain Mesa 85fda3b + Mesa.patch (mesa-a650)
+    mesa_src_str = str(args.mesa_src.resolve())
+    mesa_arm64e_str = str(args.mesa_arm64e.resolve())
+    mesa_venv_str = str(args.mesa_venv.resolve())
+
+    # 1. Point Mesa source & arm64e build to absolute plain Mesa 85fda3b + Mesa.patch paths
+    #    (build-native-metal-plugin.py runs from unixnu/out/.../tree/, not unixnu/)
     s = replace_once(
         s,
         "DEFAULT_MESA_ARM64E = ROOT / 'build/mesa-tu-macos27'\n"
         "DEFAULT_MESA_HOST = ROOT / 'build/mesa-compiler-host'\n"
         "DEFAULT_MESA_SRC = ROOT / '.cache/mesa-work'",
-        "DEFAULT_MESA_ARM64E = ROOT / 'build/mesa-a650-arm64e'\n"
-        "DEFAULT_MESA_HOST = ROOT / 'build/mesa-a650-host'\n"
-        "DEFAULT_MESA_SRC = ROOT / '.cache/mesa-a650'",
+        f"DEFAULT_MESA_ARM64E = Path({mesa_arm64e_str!r})\n"
+        f"DEFAULT_MESA_HOST = ROOT / 'build/mesa-a650-host'\n"
+        f"DEFAULT_MESA_SRC = Path({mesa_src_str!r})",
         'DEFAULT_MESA_* paths',
     )
     s = replace_once(
         s,
         "'default_mesa': ROOT / 'build/mesa-tu-macos27',",
-        "'default_mesa': ROOT / 'build/mesa-a650-arm64e',",
+        f"'default_mesa': Path({mesa_arm64e_str!r}),",
         'TARGET_CONFIG macos27 default_mesa',
     )
 
@@ -104,7 +112,7 @@ def main() -> int:
         "            '-Dbuildtype=release', '-Db_ndebug=true',\n"
         "        ]\n"
         "        run([venv / 'bin/meson', 'setup', mesa_host, mesa_src, '--wrap-mode=nodownload', *opts], env=ninja_env)",
-        "    venv = ROOT / '.cache/mesa-a650-venv'\n"
+        f"    venv = Path({mesa_venv_str!r})\n"
         "    ninja_env = clean_compiler_env()\n"
         "    ninja_env['PATH'] = f\"{venv / 'bin'}:/opt/homebrew/opt/bison/bin:/opt/homebrew/bin:/usr/local/bin:{ninja_env.get('PATH', '')}\"\n"
         "    ninja_env.update(CC=tools['clang'], CXX=tools['clang++'], SDKROOT=tools['sdk'])\n"
