@@ -81,11 +81,11 @@ jobs:
           path: NativeMetal
           persist-credentials: false
 
-      - name: Checkout upstream UniXNU core
+      - name: Checkout upstream UniXNU core (pinned to Stage-5/6 verified SHA)
         uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU
-          ref: main
+          ref: 259c9acd044f58fecffc9ff9d530de89bfdf34a5
           path: unixnu
           submodules: recursive
           persist-credentials: false
