@@ -147,6 +147,9 @@ extern void q706f_hid_input_probe(void);
 extern void q706f_buttons_probe(void);
 extern void q706f_touch_probe(void);
 extern void native_gpu_probe(void);
+extern void native_battery_probe(void);
+extern void native_wifi_probe(void);
+extern void pipa_bt_probe(void);
 
 bool native_legacy_prepare_scanout(void) {
     native_legacy_prepare_calls = native_legacy_prepare_calls + 1;
@@ -419,6 +422,15 @@ void native_legacy_display_late_probe(void) {
     // 0c. Start SM8250 TSENS v2 thermal monitor + EPSS dynamic CPUFreq & L3 boost
     //     (default ON Turbo 3.19 GHz / 2.42 GHz with active thermal clamp; disable via pipa-thermal=0).
     pipa_thermal_probe();
+
+    // 0d. Start TB-Q706F dual-source battery gauge (TI BQ27541 I2C15 + PM8150B SMB5/FG)
+    //     so IOPMPowerSource exists before launchd starts powerd.
+    native_battery_probe();
+
+    // 0e. Preload QCA6390 Wi-Fi/BT firmware from NGPUADD2 GpuAddon synchronously (before
+    //     boot-payload-release=1 frees GpuAddon) and start PCIe0 + QCA6390 Bluetooth 5.2.
+    native_wifi_probe();
+    pipa_bt_probe();
 
     // 1. Register software IOAESAccelerator so AppleImage4 /defaults finishes matching cleanly.
     q706f_software_aes_probe();

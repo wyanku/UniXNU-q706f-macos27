@@ -1185,6 +1185,134 @@ public:
     record_hash(thm_src)
     print('PASS: TB-Q706F SM8250 TSENS v2 + EPSS CPUFreq & L3 boost (Q706fThermal) staged')
 
+    # =========================================================================
+    # 7d. Stage-10a: Dual-Source Battery (BQ27541+SMB5) + QCA6390 PCIe0 + BT 5.2
+    # =========================================================================
+    power_dir = src_dir / 'power'
+    bat_src = power_dir / 'Q706fBattery.cpp'
+    bat_o = fp_dir / 'Q706fBattery.o'
+    bat_lo = fp_dir / 'Q706fBattery.late.o'
+    cxx(bat_src, bat_o, extra=('-I', str(power_dir), '-Wno-overloaded-virtual'))
+    stage_late_init(bat_o, bat_lo, 'Q706fBattery.cpp')
+    objs.append(bat_lo)
+    record_hash(bat_src)
+    print('PASS: TB-Q706F dual-source battery gauge (TI BQ27541 I2C15 + PM8150B SMB5/FG) staged')
+
+    wireless_dir = src_dir / 'wireless'
+    wifi_src = wireless_dir / 'PipaWifiPcie.cpp'
+    wifi_o = fp_dir / 'PipaWifiPcie.o'
+    cxx(
+        wifi_src,
+        wifi_o,
+        extra=(
+            '-DNATIVE_LEGACY_MACOS=1',
+            '-I', str(wireless_dir),
+            '-Wno-overloaded-virtual',
+            '-Wno-tautological-pointer-compare',
+            '-Wno-address',
+            '-Wno-unused-function',
+            '-Wno-unused-variable',
+        ),
+    )
+    objs.append(wifi_o)
+    record_hash(wifi_src)
+    print('PASS: TB-Q706F QCA6390 PCIe0 Stage 1..4 + RPMh (with smpf2/ldoc5) + NGPUADD2 loader staged')
+
+    ser_syms = entry_syms('com.apple.iokit.IOSerialFamily')
+    sztv_va = ser_syms['__ZTV23IORS232SerialStreamSync']
+    sslot_vas, sslot_divs = decode_vtable(sztv_va, 301, 'IORS232SerialStreamSync')
+    ser_abi = '''// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Generated statically from macOS 27.3 (26C5035r) IOSerialFamily IORS232SerialStreamSync.
+#pragma once
+#include <IOKit/IOService.h>
+class IOSerialStreamSync : public IOService {
+    OSDeclareDefaultStructors(IOSerialStreamSync)
+    unsigned char originalSerialPrivate[0x98 - sizeof(IOService)];
+public:
+    using IOService::init;
+    bool attach(IOService *provider) override;
+    virtual IOReturn acquirePort(bool sleep);
+    virtual IOReturn releasePort();
+    virtual IOReturn setState(UInt32 state, UInt32 mask);
+    virtual UInt32 getState();
+    virtual IOReturn watchState(UInt32 *state, UInt32 mask);
+    virtual UInt32 nextEvent();
+    virtual IOReturn executeEvent(UInt32 event, UInt32 data);
+    virtual IOReturn requestEvent(UInt32 event, UInt32 *data);
+    virtual IOReturn enqueueEvent(UInt32 event, UInt32 data, bool sleep);
+    virtual IOReturn dequeueEvent(UInt32 *event, UInt32 *data, bool sleep);
+    virtual IOReturn enqueueData(UInt8 *buffer, UInt32 size, UInt32 *count, bool sleep);
+    virtual IOReturn dequeueData(UInt8 *buffer, UInt32 size, UInt32 *count, UInt32 min);
+    virtual bool init(OSDictionary *dictionary, void *refCon);
+'''
+    for si in range(16):
+        ser_abi += f'    virtual void _RESERVEDIOSerialStreamSync{si}();\n'
+    ser_abi += '''};
+static_assert(sizeof(IOSerialStreamSync) == 0x98, "26C5035r IOSerialStreamSync size");
+class IORS232SerialStreamSync : public IOSerialStreamSync {
+    OSDeclareDefaultStructors(IORS232SerialStreamSync)
+};
+static_assert(sizeof(IORS232SerialStreamSync) == 0x98, "26C5035r IORS232SerialStreamSync size");
+'''
+    (fp_dir / 'OriginalSerialStreamABI.h').write_text(ser_abi, encoding='utf-8')
+
+    bt_src = wireless_dir / 'PipaBluetooth.cpp'
+    bt_o = fp_dir / 'PipaBluetooth.o'
+    bt_lo = fp_dir / 'PipaBluetooth.late.o'
+    cxx(
+        bt_src,
+        bt_o,
+        extra=(
+            '-DPIPA_BT_HAVE_MACOS27_SERIAL_ABI=1',
+            '-DNATIVE_LEGACY_MACOS=1',
+            '-I', str(fp_dir),
+            '-I', str(wireless_dir),
+            '-Wno-overloaded-virtual',
+            '-Wno-tautological-pointer-compare',
+            '-Wno-address',
+        ),
+    )
+    stage_late_init(bt_o, bt_lo, 'PipaBluetooth.cpp')
+    braw = bt_o.read_bytes()
+    bsyms = obj_symbols(braw)
+    bvt, bvsec, bcomp = obj_vtable_relocs(braw, bsyms, '__ZTV19PipaBluetoothSerial', 301)
+    for si in range(301):
+        w_val = struct.unpack_from('<Q', braw, bvsec['fileoff'] + (bvt + 16 + si * 8 - bvsec['va']))[0]
+        got_div = (w_val >> 32) & 0xFFFF
+        require(
+            got_div == sslot_divs[si],
+            f'PipaBluetoothSerial slot {si} ({bcomp[si]}) PAC div {got_div:#06x} != {sslot_divs[si]:#06x}',
+        )
+    bbind = {
+        '__ZN23IORS232SerialStreamSyncC2EPK11OSMetaClass': ser_syms['__ZN23IORS232SerialStreamSyncC2EPK11OSMetaClass'],
+        '__ZN23IORS232SerialStreamSyncD2Ev': ser_syms['__ZN23IORS232SerialStreamSyncD2Ev'],
+        '__ZN23IORS232SerialStreamSync10gMetaClassE': ser_syms['__ZN23IORS232SerialStreamSync10gMetaClassE'],
+        '__ZTV23IORS232SerialStreamSync': sztv_va,
+    }
+    for si, nm in enumerate(bcomp):
+        if '18IOSerialStreamSync' in nm or '23IORS232SerialStreamSync' in nm:
+            bbind[nm] = sslot_vas[si]
+    bundef = {nm for nm, _, k, _ in bsyms if k == 1 and ('18IOSerialStreamSync' in nm or '23IORS232SerialStreamSync' in nm)}
+    for nm in list(bundef):
+        if nm not in bbind and nm in ser_syms:
+            bbind[nm] = ser_syms[nm]
+    require(not (bundef - set(bbind)), f'Unbound IOSerialStreamSync symbols: {sorted(bundef - set(bbind))}')
+    objs += emit_trampolines(
+        'bt-serial',
+        {nm: bbind[nm] for nm in bundef},
+        {'__ZN23IORS232SerialStreamSync10gMetaClassE', '__ZTV23IORS232SerialStreamSync'},
+        slide,
+    )
+    objs.append(bt_lo)
+    record_hash(bt_src)
+
+    tty_src = wireless_dir / 'PipaBluetoothTty.c'
+    tty_o = fp_dir / 'PipaBluetoothTty.o'
+    cc(tty_src, tty_o, extra=('-I', str(wireless_dir)))
+    objs.append(tty_o)
+    record_hash(tty_src)
+    print('PASS: 26C5035r QCA6390 Bluetooth 5.2 (301-slot PipaBluetoothSerial + /dev/cu.BLTH) staged')
+
     stubs_src = src_dir / 'Q706fDisplayStubs.c'
     stubs_o = fp_dir / 'Q706fDisplayStubs.o'
     cc(stubs_src, stubs_o)

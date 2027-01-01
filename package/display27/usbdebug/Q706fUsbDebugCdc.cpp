@@ -45,6 +45,17 @@ extern char native_swpac_flt_row[224];
 extern char native_thermal_row[160];
 extern char native_touch_rows[3][120];
 extern char native_buttons_row[120];
+extern char native_battery_row[160];
+extern volatile unsigned native_battery_published;
+extern volatile unsigned native_battery_match;
+extern volatile int native_battery_error;
+extern char native_wifi_rows[6][120];
+extern volatile uint32_t native_wifi_stage_done;
+extern volatile int native_wifi_error;
+extern char pipa_bt_row[128];
+extern volatile uint32_t pipa_bt_stage_done;
+extern volatile uint32_t pipa_bt_serial_ready;
+extern volatile int pipa_bt_error;
 extern volatile uint32_t native_hid_stage;
 extern volatile int native_hid_load_status;
 extern volatile int native_hid_input_meta_status;
@@ -993,6 +1004,20 @@ static void handleCommand(TerminalSession &s, const char *raw) {
         s.reply.writeStr(buf);
         dumpDisplayToReply(s);
         dumpGpuToReply(s);
+        snprintf(buf, sizeof(buf), "[usb] BATTERY: pub=%u match=%u err=%d %s\r\n",
+                 native_battery_published, native_battery_match, native_battery_error,
+                 native_battery_row[0] ? native_battery_row : "(pending)");
+        s.reply.writeStr(buf);
+        snprintf(buf, sizeof(buf), "[usb] WIFI: stg=%u err=%d %s | %s | %s\r\n",
+                 native_wifi_stage_done, native_wifi_error,
+                 native_wifi_rows[1][0] ? native_wifi_rows[1] : "-",
+                 native_wifi_rows[2][0] ? native_wifi_rows[2] : "-",
+                 native_wifi_rows[3][0] ? native_wifi_rows[3] : "-");
+        s.reply.writeStr(buf);
+        snprintf(buf, sizeof(buf), "[usb] BT: stg=%u ser=%u err=%d %s\r\n",
+                 pipa_bt_stage_done, pipa_bt_serial_ready, pipa_bt_error,
+                 pipa_bt_row[0] ? pipa_bt_row : "(pending)");
+        s.reply.writeStr(buf);
     } else if (strEq(raw, "display")) {
         dumpDisplayToReply(s);
     } else if (strEq(raw, "gpu")) {

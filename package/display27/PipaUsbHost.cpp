@@ -700,6 +700,7 @@ public:
 
     bool start(IOService *provider) override;
     void stop(IOService *provider) override;
+    void systemWillShutdown(IOOptionBits specifier) override;
     IOReturn setPowerState(unsigned long powerStateOrdinal, IOService *whatDevice) override;
     unsigned long maxCapabilityForDomainState(IOPMPowerFlags domainState) override;
     unsigned long initialPowerStateForDomainState(IOPMPowerFlags domainState) override;
@@ -740,6 +741,32 @@ bool PipaUsbHostNub::start(IOService *provider) {
 
 static volatile uint32_t gUsbPmSuspended = 0u;
 static volatile uint32_t gUsbRuntimeSuspended = 0u;
+static volatile uint32_t gUsbShuttingDown = 0u;
+
+static void pipaUsbQuiesceForShutdown(void) {
+    __atomic_store_n(&gUsbShuttingDown, 1u, __ATOMIC_RELEASE);
+    if (&armcpu_spi_mask != nullptr) {
+        (void)armcpu_spi_mask(USBH_IRQ_DWC3_INTID, true);
+    }
+    if (gCtx.wins[USBH_WIN_XHCI].va && gCtx.result.xhci_caps.cap_length >= 0x20u) {
+        const uint32_t op = gCtx.result.xhci_caps.cap_length;
+        uint32_t cmd = 0u;
+        if (cbRead32(&gCtx, USBH_WIN_XHCI, op + USBH_XHCI_OP_USBCMD, &cmd) == 0 && (cmd & 1u)) {
+            (void)cbWrite32(&gCtx, USBH_WIN_XHCI, op + USBH_XHCI_OP_USBCMD, cmd & ~1u);
+            for (unsigned i = 0; i < 50u; ++i) {
+                uint32_t sts = 0u;
+                if (cbRead32(&gCtx, USBH_WIN_XHCI, op + USBH_XHCI_OP_USBSTS, &sts) == 0 && (sts & 1u)) break;
+                IODelay(100u);
+            }
+        }
+    }
+}
+
+void PipaUsbHostNub::systemWillShutdown(IOOptionBits specifier) {
+    IOLog("PipaUsbHost: PipaUsbHostNub::systemWillShutdown(0x%x)\n", static_cast<unsigned>(specifier));
+    pipaUsbQuiesceForShutdown();
+    IOService::systemWillShutdown(specifier);
+}
 
 IOReturn PipaUsbHostNub::setPowerState(unsigned long powerStateOrdinal, IOService *) {
     const bool wantOn = (powerStateOrdinal != 0ul);
@@ -1182,7 +1209,20 @@ public:
     unsigned long initialPowerStateForDomainState(IOPMPowerFlags domainState) override {
         return AppleUSBXHCI::initialPowerStateForDomainState(domainState);
     }
+    void systemWillShutdown(IOOptionBits specifier) override {
+        IOLog("PipaUsbHost: PipaUsbXhci::systemWillShutdown(0x%x) fast-quiesce\n", static_cast<unsigned>(specifier));
+        pipaUsbQuiesceForShutdown();
+        IOService::systemWillShutdown(specifier);
+    }
     IOReturn setPowerState(unsigned long powerStateOrdinal, IOService *whatDevice) override {
+        if (powerStateOrdinal == 0ul) {
+            if (__atomic_load_n(&gUsbShuttingDown, __ATOMIC_ACQUIRE)) {
+                pipaUsbQuiesceForShutdown();
+            }
+            IOLog("PipaUsbHost: PipaUsbXhci::setPowerState(0) fast-ack (shutdown=%u)\n",
+                  __atomic_load_n(&gUsbShuttingDown, __ATOMIC_RELAXED));
+            return kIOPMAckImplied;
+        }
         return AppleUSBXHCI::setPowerState(powerStateOrdinal, whatDevice);
     }
     uint64_t regRead64(uint64_t base, uint32_t offset) override {
@@ -1886,7 +1926,7 @@ void usbHostThread(void *, wait_result_t) {
                   irqs, devs);
         }
         updateStatusRow(portsc0, portsc1, devs);
-        if (gCtx.stageReq < 4u) break;
+        if (gCtx.stageReq < 4u || __atomic_load_n(&gUsbShuttingDown, __ATOMIC_ACQUIRE)) break;
         IOSleep(500u);
     }
 }
