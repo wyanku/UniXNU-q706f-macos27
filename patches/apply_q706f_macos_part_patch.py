@@ -554,6 +554,15 @@ def patch_macos27_series(device_dir: Path) -> None:
         raise FileNotFoundError(f"Missing {series}")
     lines = series.read_text(encoding="utf-8").splitlines()
     changed = False
+    # Insert SM8250 big-core scheduler preference & pull patches in exact pipa series order
+    if (series.parent / "14-pipa-core-preference.patch").is_file() and "14-pipa-core-preference.patch" not in lines:
+        idx = lines.index("15-pipa-platform-sleep.patch") if "15-pipa-platform-sleep.patch" in lines else len(lines)
+        lines.insert(idx, "14-pipa-core-preference.patch")
+        changed = True
+    if (series.parent / "22-pipa-core-pull.patch").is_file() and "22-pipa-core-pull.patch" not in lines:
+        idx = (lines.index("21-root-volume-display-name.patch") + 1) if "21-root-volume-display-name.patch" in lines else len(lines)
+        lines.insert(idx, "22-pipa-core-pull.patch")
+        changed = True
     for name in (
         "10-arm64e-iokit-kactive-ptmf.patch",
         "11-iodmacommand-dma-noncoherent.patch",
@@ -564,9 +573,9 @@ def patch_macos27_series(device_dir: Path) -> None:
             changed = True
     if changed:
         series.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        print(f"[OK] Updated {series} with arm64e IOKit kActive/PTMF & non-coherent DMA patches")
+        print(f"[OK] Updated {series} with big-core scheduler (14/22) & arm64e IOKit/DMA patches")
     else:
-        print(f"[OK] {series} already contains Stage-2 IOKit/DMA patches")
+        print(f"[OK] {series} already contains Stage-5 scheduler & IOKit/DMA patches")
 
 
 def main() -> int:

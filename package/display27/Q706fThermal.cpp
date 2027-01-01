@@ -40,6 +40,7 @@ void pipa_thermal_static_init(void) __asm__("__GLOBAL__sub_I_Q706fThermal.cpp");
 
 static volatile int32_t q706f_battery_temp_mc = 0;
 static volatile uint32_t q706f_cpu_active_mask = 0xFFu;
+extern volatile uint64_t pipa_slow_cores;
 volatile uint32_t pipa_thermal_idle_dropped_mask = 0u;
 void pipa_thermal_wake_cpu(uint32_t cpu_id);
 
@@ -590,7 +591,8 @@ extern "C" void pipa_thermal_probe(void) {
     unsigned eshedArg = 1u;
     unsigned l3EpssArg = 1u;
     unsigned utilDvfsArg = 1u;
-    unsigned lmhFbArg = 1u;
+    unsigned lmhFbArg = 0u;
+    unsigned slowCoresArg = 0x70Fu;
     int hasMode = PE_parse_boot_argn("pipa-thermal", &modeArg, sizeof(modeArg)) != 0;
     int hasPerf = PE_parse_boot_argn("pipa-thermal-perf", &perfArg, sizeof(perfArg)) != 0;
     PE_parse_boot_argn("pipa-perf", &globalPerf, sizeof(globalPerf));
@@ -598,9 +600,12 @@ extern "C" void pipa_thermal_probe(void) {
     PE_parse_boot_argn("pipa-l3-epss", &l3EpssArg, sizeof(l3EpssArg));
     PE_parse_boot_argn("pipa-util-dvfs", &utilDvfsArg, sizeof(utilDvfsArg));
     PE_parse_boot_argn("pipa-lmh-fb", &lmhFbArg, sizeof(lmhFbArg));
+    PE_parse_boot_argn("q706f-slow-cores", &slowCoresArg, sizeof(slowCoresArg));
+    pipa_slow_cores = static_cast<uint64_t>(slowCoresArg);
     gL3WriteEnabled = (l3EpssArg != 0u) ? 1 : 0;
     gUtilDvfsEnabled = (utilDvfsArg != 0u) ? 1 : 0;
     gLmhFeedbackEnabled = (lmhFbArg != 0u) ? 1 : 0;
+    IOLog("PipaThermal: big-core scheduler pipa_slow_cores=0x%x lmh-fb=%u\n", slowCoresArg, lmhFbArg);
 
     thm_resolve_boot_config(modeArg, hasMode, perfArg, hasPerf, globalPerf, &gMode, &gProfile);
     if (gMode == 0u || gMode > 2u) return;

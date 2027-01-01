@@ -28,11 +28,10 @@
         status = "disabled";
     };
 
-    // Conservative initial high bank (5 GiB, matching initial uefi-q706f High RAM ceiling 0x1F8000000).
-    // TB-Q706F is an 8 GiB LPDDR5 tablet; expand after inspecting live ABL /memory node via UEFI diagnostics.
+    // Full high DRAM bank (7 GiB window 0xC0000000..0x280000000, verified contiguous 8 GiB LPDDR5 on TB-Q706F).
     memory@c0000000 {
         device_type = "memory";
-        reg = <0x0 0xc0000000 0x1 0x40000000>;
+        reg = <0x0 0xc0000000 0x1 0xc0000000>;
         status = "okay";
     };
 

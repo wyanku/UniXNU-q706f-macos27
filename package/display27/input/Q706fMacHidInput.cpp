@@ -361,12 +361,14 @@ class Q706fMacHidInput : public IOHIDDevice {
 public:
     IOWorkLoop *getWorkLoop() const override { return inputLoop; }
     OSString *newTransportString() const override { return OSString::withCString("SPI"); }
-    OSString *newManufacturerString() const override { return OSString::withCString("Lenovo"); }
-    OSString *newProductString() const override {
-        return OSString::withCString(touchRole ? "Lenovo Tab P12 Pro Touch Screen" : "Lenovo Tab P12 Pro Touch & Keys");
+    OSString *newManufacturerString() const override {
+        return OSString::withCString(touchRole ? "Lenovo" : "Apple Inc.");
     }
-    OSNumber *newVendorIDNumber() const override { return OSNumber::withNumber(0x17efu, 32); }
-    OSNumber *newProductIDNumber() const override { return OSNumber::withNumber(touchRole ? 0x7061u : 0x7060u, 32); }
+    OSString *newProductString() const override {
+        return OSString::withCString(touchRole ? "Lenovo Tab P12 Pro Touch Screen" : "Apple Internal Keyboard / Trackpad");
+    }
+    OSNumber *newVendorIDNumber() const override { return OSNumber::withNumber(touchRole ? 0x17efu : 0x05acu, 32); }
+    OSNumber *newProductIDNumber() const override { return OSNumber::withNumber(touchRole ? 0x7061u : 0x026cu, 32); }
     void setTouchRole() { touchRole = true; }
 
     IOReturn newReportDescriptor(IOMemoryDescriptor **out) const override {
@@ -382,6 +384,10 @@ public:
         if (!setProperty("HIDDefaultBehavior", kOSBooleanTrue)) return false;
         setProperty("Built-In", kOSBooleanTrue);
         setProperty("DisplayIntegrated", kOSBooleanTrue);
+        if (!touchRole) {
+            setProperty("StandardType", static_cast<unsigned long long>(0), 32);
+            setProperty("CountryCode", static_cast<unsigned long long>(33), 32);
+        }
         if (touchRole) setProperty("DigitizerCollectionDispatch", kOSBooleanTrue);
         if (!IOHIDDevice::start(provider)) return false;
         registerService();

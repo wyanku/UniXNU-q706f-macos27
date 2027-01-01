@@ -73,11 +73,11 @@ jobs:
           path: device
           persist-credentials: false
 
-      - name: Checkout UniXNU/NativeMetal (pinned commit for A650 patch)
+      - name: Checkout UniXNU/NativeMetal (pinned commit for 7HE-W0R1D A650 V2 patch)
         uses: actions/checkout@v4
         with:
           repository: UniXNU/NativeMetal
-          ref: 9a01f212d686912724da5e1ec4c2145da3fc2e72
+          ref: 0389d5fdb4c1875636ea702c91396a204ecc29da
           path: NativeMetal
           persist-credentials: false
 
@@ -156,9 +156,15 @@ jobs:
           echo "NATIVE_METAL_DIR=${{ github.workspace }}/NativeMetal" >> "$GITHUB_ENV"
           echo "UNIXNU_NATIVEMETAL_DIR=${{ github.workspace }}/NativeMetal" >> "$GITHUB_ENV"
 
-          # 5. Patch NativeMetal for Adreno 650 (chip_id 0x06050002)
-          git -C NativeMetal apply --check "$PWD/q706f-overlay/patches/nativemetal/0001-a650-pipa-support.patch"
-          git -C NativeMetal apply "$PWD/q706f-overlay/patches/nativemetal/0001-a650-pipa-support.patch"
+          # 5. Patch NativeMetal @ 0389d5f with 7HE-W0R1D 665KB A650 V2 patch + GPU scanout & pacing hooks
+          git -C NativeMetal apply --check "$PWD/q706f-overlay/patches/nativemetal/NativeMetal.patch"
+          git -C NativeMetal apply "$PWD/q706f-overlay/patches/nativemetal/NativeMetal.patch"
+          cp -f q706f-overlay/package/nativemetal_scanout/pipa_scanout.mm NativeMetal/objc/NativeAdrenoMetalV2/
+          cp -f q706f-overlay/package/nativemetal_scanout/pipa_ws_pacing.mm NativeMetal/objc/NativeAdrenoMetalV2/
+          rm -rf NativeMetal/objc/NativeAdrenoMetalV2/unixnu-scanout
+          cp -R q706f-overlay/package/nativemetal_scanout/unixnu-scanout NativeMetal/objc/NativeAdrenoMetalV2/unixnu-scanout
+          # V2 uses cpp/air-to-nir directly (not cpp/compiler-shim); remove unused compiler-shim so plain Mesa 11 archives link cleanly
+          rm -rf NativeMetal/cpp/compiler-shim
           python3 - <<'PY'
           from pathlib import Path
           p = Path("NativeMetal/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm")
@@ -170,30 +176,6 @@ jobs:
           typedef NS_ENUM(NSInteger, MTLTextureSparseTier) { MTLTextureSparseTierNone = 0 };
           #endif
           #endif
-          #include <sys/sysctl.h>
-          #include <stdlib.h>
-          #include <string.h>
-          __attribute__((constructor))
-          static void q706f_apply_bootarg_metal_overrides(void) {
-              char args[1024];
-              size_t sz = sizeof(args) - 1;
-              if (sysctlbyname("kern.bootargs", args, &sz, NULL, 0) != 0) return;
-              args[sz] = '\\0';
-              const auto has_arg = [&](const char *k) -> bool {
-                  const char *p = strstr(args, k);
-                  if (!p) return false;
-                  if (p != args && p[-1] != ' ') return false;
-                  const size_t n = strlen(k);
-                  return p[n] == '\\0' || p[n] == ' ';
-              };
-              const bool safe = has_arg("nm-a650-safe=1");
-              const bool opt_l3 = has_arg("nm-a650-l3=1");
-              if (safe || has_arg("nm-a650-sysmem=1")) setenv("NATIVE_METAL_A650_GMEM", "0", 1);
-              if (safe || has_arg("nm-a650-noubwc=1")) setenv("NATIVE_METAL_A650_PRIVATE_UBWC", "0", 1);
-              if (!opt_l3 || safe || has_arg("nm-a650-nolrz=1"))  setenv("NATIVE_METAL_A650_LRZ", "0", 1);
-              if (!opt_l3 || safe || has_arg("nm-a650-nosds=1"))  setenv("NATIVE_METAL_A650_NO_PSO_SDS", "1", 1);
-              if (!opt_l3 || safe || has_arg("nm-a650-not2=1"))   setenv("NATIVE_METAL_TIER2_ARGBUF", "0", 1);
-          }
           '''
           needle = "@interface NMV2FunctionReflection : MTLFunctionReflection"
           if needle in s:
@@ -201,16 +183,16 @@ jobs:
           else:
               s = shim + "\n" + s
           p.write_text(s, encoding="utf-8")
-          print("[OK] Patched NativeMetal for Adreno 650 + SDK compat shim")
+          print("[OK] Patched NativeMetal@0389d5f with 665KB A650 V2 + pipa_scanout + pipa_ws_pacing")
           PY
 
-          # 6. Hook Tier-1 SW-PAC rewrite + Adreno 650 --chip 0x06050002 precompile + Adreno740 ABI header symlink
+          # 6. Hook Stage-5 A650 Mesa/Rust(-rcpc2)/-DNM_V2_PIPA/Tier-1 SW-PAC into build-native-metal-plugin.py
           python3 q706f-overlay/scripts/patch_nativemetal_builder.py \
             --builder unixnu/scripts/build-native-metal-plugin.py \
             --rewriter "${{ github.workspace }}/device/scripts/rewrite-arm64e-pac.py" \
             --adreno-abi-dir "${{ github.workspace }}/unixnu/drivers/Adreno740"
 
-          # 7. Apply Q706F dual-boot GPT & arm64e kernel patches
+          # 7. Apply Q706F dual-boot GPT, big-core scheduler (14/22) & arm64e kernel patches
           python3 q706f-overlay/patches/apply_q706f_macos_part_patch.py --device device
 
       - name: Select Xcode 26 (or newest installed)
@@ -261,6 +243,63 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/bin/ipsw" version
           df -h "$GITHUB_WORKSPACE"
+
+      - name: Build plain Mesa 85fda3b + Mesa.patch (arm64e NIR/IR3 for Adreno 650 V2)
+        shell: bash
+        run: |
+          set -euo pipefail
+          MESA_SRC="$PWD/unixnu/.cache/mesa-a650"
+          MESA_OUT="$PWD/unixnu/build/mesa-a650-arm64e"
+          VENV="$PWD/unixnu/.cache/mesa-a650-venv"
+          PIN="85fda3b36405bcaea8bffc64aa4f2651dc90770d"
+          python3 -m venv "$VENV"
+          "$VENV/bin/pip" install -q --upgrade pip meson mako pyyaml
+          mkdir -p "$MESA_SRC"
+          git init -q "$MESA_SRC"
+          git -C "$MESA_SRC" fetch --depth 1 https://gitlab.freedesktop.org/mesa/mesa.git "$PIN"
+          git -C "$MESA_SRC" checkout --detach FETCH_HEAD
+          git -C "$MESA_SRC" apply "$PWD/q706f-overlay/patches/nativemetal/Mesa.patch"
+          SDK="$(xcrun --sdk macosx --show-sdk-path)"
+          find_tool() { xcrun --sdk macosx --find "$1"; }
+          CROSS="$RUNNER_TEMP/arm64e-macos27.cross"
+          F="['-target', 'arm64e-apple-macos27.0', '-isysroot', '$SDK', '-fstack-protector-strong']"
+          cat > "$CROSS" <<EOF
+          [binaries]
+          c = '$(find_tool clang)'
+          cpp = '$(find_tool clang++)'
+          objc = '$(find_tool clang)'
+          ar = '$(find_tool ar)'
+          strip = '$(find_tool strip)'
+          pkg-config = '/usr/bin/false'
+          [host_machine]
+          system = 'darwin'
+          cpu_family = 'aarch64'
+          cpu = 'arm64'
+          endian = 'little'
+          [properties]
+          needs_exe_wrapper = true
+          [built-in options]
+          c_args = $F
+          cpp_args = $F
+          objc_args = $F
+          c_link_args = $F
+          cpp_link_args = $F
+          objc_link_args = $F
+          EOF
+          export PATH="$VENV/bin:$(brew --prefix bison)/bin:$PATH"
+          CC= CXX= CFLAGS= CXXFLAGS= CPPFLAGS= LDFLAGS= "$VENV/bin/meson" setup "$MESA_OUT" "$MESA_SRC" \
+            --cross-file "$CROSS" -Dbuildtype=release -Db_ndebug=true -Dwrap_mode=nofallback \
+            -Dgallium-drivers=softpipe '-Dvulkan-drivers=[]' '-Dplatforms=[]' -Dtools=freedreno \
+            -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dgles1=disabled -Dgles2=disabled -Dopengl=true \
+            -Dllvm=disabled -Dzstd=disabled -Dshader-cache=disabled -Dxmlconfig=disabled -Dexpat=disabled \
+            -Dlibunwind=disabled -Dvalgrind=disabled -Dlmsensors=disabled -Dbuild-tests=false '-Dvideo-codecs=[]'
+          ninja -C "$MESA_OUT" \
+            src/freedreno/ir3/libfreedreno_ir3.a src/freedreno/isa/libir3encode.a src/freedreno/isa/libir3decode.a \
+            src/freedreno/common/libfreedreno_common.a src/compiler/nir/libnir.a src/compiler/isaspec/libisaspec.a \
+            src/compiler/libcompiler.a src/util/libmesa_util.a src/c11/impl/libmesa_util_c11.a \
+            src/util/libmesa_util_simd.a src/util/blake3/libblake3.a
+          ar t "$MESA_OUT/src/compiler/nir/libnir.a" | grep -q '^nir\.c\.o$'
+          echo "[OK] Built 11 arm64e Mesa 85fda3b+Mesa.patch NIR/IR3 archives"
 
       - name: Configure, fetch sources & IPSW, and validate TB-Q706F macOS 27.3 Stage-3 target
         id: prep

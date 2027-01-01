@@ -166,7 +166,6 @@ kernel_args = [
   "offline-legacy-transfer=1",
   "offline-legacy-retire=1",
   "fb-half=2",
-  "ca-fb-8bit=1",
   "ca-triple-buffer=1",
   "ca-free-wakeup=1",
   "offline-key-events=1",
@@ -183,8 +182,8 @@ kernel_args = [
   "fb-gpu=1",
   "vsync=60",
   "vsync-fixed=1",
-  "q706f-gpu-wo-own=0",
-  "q706f-gpu-wc=0",
+  "q706f-gpu-wo-own=1",
+  "q706f-gpu-wc=1",
   "smp=1",
   "armcpu-self-ipi=1",
   "armcpu-spi-ipi=1",
@@ -194,8 +193,8 @@ kernel_args = [
   "wdt=-1",
   "ci-mps=0",
 ]
-# 26C5035r QuartzCore 8-bit BGRA scanout fixup (dyld_shared_cache_arm64e.03)
-text_fixups = ["dyld_shared_cache_arm64e.03,5de1134,08060037,13000014"]
+# Note: 0x5de1134 text_fixups & ca-fb-8bit=1 removed (matching UniXNU-pipa-macos27)
+# so WindowServer renders RGhA + fb-half=2 + fb-gpu=1 GPU scanout via pipa_scanout.mm.
 
 [payload.install]
 title = "Initialize macOS Data and boot"
@@ -205,7 +204,7 @@ confirm_args = ["data-reset=1"]
 
 [payload.adt]
 chip_id = "6050"
-owned_memory_size = "0x120000000"
+owned_memory_size = "0x190000000"
 owned_memory_excluded_ranges = 64
 owned_memory_outside_ranges = 64
 loader_inputs = true
@@ -235,7 +234,7 @@ kernel-ctrr-to-be-enabled = 0
 [adt.defaults.u32]
 sleep-disabled = 1
 vmm-present = 1
-"kern.maxvnodes" = 49152
+"kern.maxvnodes" = 66560
 
 [adt.product.string]
 model = "lenovo,q706f"
