@@ -563,6 +563,7 @@ def patch_r41_entry_arm64e(device_dir: Path) -> None:
             '          "com.apple.symptomsd-diag",\n'
             '          "com.apple.diagnosticextensionsd",\n'
             '          "com.apple.AirPlayXPCHelper",\n'
+            '          "com.apple.wifip2pd",\n'
             '          "com.apple.intelligentroutingd",\n'
             '          "com.apple.ReportCrashService",\n'
             '      };\n',

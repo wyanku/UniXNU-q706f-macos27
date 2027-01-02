@@ -116,6 +116,7 @@ archives = [
   "build-j716f-swpac.py",
   "build-j716f-storage-active.py",
   "build-q706f-adreno650.py",
+  "build-q706f-ath11k.py",
   "build-q706f-display-27.py",
 ]
 
@@ -235,6 +236,9 @@ data_gib = 60
 boot_shims = true
 bluetooth_tool = "scripts/build-q706f-bluetooth-userspace.py"
 bluetooth_target = "macos27"
+wifi_tool = "scripts/build-q706f-wifi-userspace.py"
+wifi_target = "macos27"
+wifi_bin_prefix = "bin"
 
 [adt.chosen.u32]
 kernel-ctrr-to-be-enabled = 0

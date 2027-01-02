@@ -1215,6 +1215,14 @@ void btTtyThread(void *, int) {
         if (moved) { quiet = 0; continue; }
         // A packet's bytes come 3 us apart: stay for 200 us after the last one, then look once a millisecond (20 ms while nobody has it open).
         if (++quiet < 10u) { IODelay(20); continue; }
+        {
+            static uint64_t lastRowTotal = 0;
+            const uint64_t curTotal = gTtyRx + gTtyTx;
+            if (curTotal != lastRowTotal) {
+                lastRowTotal = curTotal;
+                updateRow(active ? "active-blth" : (gBt.nvmLoaded ? "ready-blth-fw" : "ready-blth-rom"));
+            }
+        }
         if (gBt.irqAttached && gBt.se.va) {
             IOLockLock(gBt.lock);
             wr32(gBt.se.va, BT_GENI_SE_IRQ_EN, 1u);

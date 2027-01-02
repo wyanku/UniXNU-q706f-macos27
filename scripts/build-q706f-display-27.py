@@ -648,7 +648,7 @@ extern "C" OSObject *native_legacy_default_surface_create(OSObject *root,uint32_
     print('PASS: 26C5035r SoftwareAES (285-slot IOAESAccelerator, PAC diversities verified) staged')
 
     # =========================================================================
-    # 4. Q706fEthernet (400-slot IOEthernetController built-in en0)
+    # 4. Q706fEthernet (400-slot IOEthernetController + 346-slot PipaWifiInterface Wi-Fi en0)
     # =========================================================================
     net_syms = entry_syms('com.apple.iokit.IONetworkingFamily')
     macsdk = run(['xcrun', '--sdk', 'macosx', '--show-sdk-path']).strip()
@@ -661,6 +661,8 @@ extern "C" OSObject *native_legacy_default_surface_create(OSObject *root,uint32_
 
     eztv_va = net_syms['__ZTV20IOEthernetController']
     eslot_vas, eslot_divs = decode_vtable(eztv_va, 400, 'IOEthernetController')
+    iztv_va = net_syms['__ZTV19IOEthernetInterface']
+    islot_vas, islot_divs = decode_vtable(iztv_va, 346, 'IOEthernetInterface')
     epure = eslot_vas[362]  # getHardwareAddress is pure
 
     eth_src = src_dir / 'Q706fEthernet.cpp'
@@ -671,18 +673,19 @@ extern "C" OSObject *native_legacy_default_surface_create(OSObject *root,uint32_
         eth_o,
         extra=(
             '-I', str(fp_dir / 'ionet-include'),
+            '-I', str(src_dir / 'wireless'),
             '-idirafter', f'{macsdk}/System/Library/Frameworks/Kernel.framework/Headers',
             '-Wno-overloaded-virtual',
             '-Wno-inconsistent-missing-override',
             '-Wno-error=deprecated-declarations',
             '-DQ706F_ETHERNET_CONTROLLER_SIZE=0x118',
             '-DQ706F_ETHERNET_INTERFACE_SIZE=0x148',
+            '-DQ706F_WIFI_HAVE_ATH11K=1',
         ),
     )
     stage_late_init(eth_o, eth_lo, 'Q706fEthernet.cpp')
     eraw = eth_o.read_bytes()
     esyms = obj_symbols(eraw)
-    evt, evsec, ecomp = obj_vtable_relocs(eraw, esyms, '__ZTV23Q706fEthernetController', 400)
     efamily = tuple(
         f'{len(c)}{c}' for c in ('IONetworkController', 'IOEthernetController', 'IONetworkMedium', 'IONetworkInterface', 'IOEthernetInterface')
     )
@@ -691,23 +694,29 @@ extern "C" OSObject *native_legacy_default_surface_create(OSObject *root,uint32_
 
     ebind = {nm: va for nm, va in net_syms.items() if is_efam(nm)}
     eundef = {nm for nm, _, k, _ in esyms if k == 1 and is_efam(nm)}
-    own_pfx = ('__ZN23Q706fEthernetController', '__ZNK23Q706fEthernetController')
-    mine: dict[str, int] = {}
-    for si, nm in enumerate(ecomp):
-        w_val = struct.unpack_from('<Q', eraw, evsec['fileoff'] + (evt + 16 + si * 8 - evsec['va']))[0]
-        got_div = (w_val >> 32) & 0xFFFF
-        require(got_div == eslot_divs[si], f'Q706fEthernetController slot {si} ({nm}) PAC div {got_div:#06x} != {eslot_divs[si]:#06x}')
-        if nm.startswith(own_pfx):
-            mine[nm[len(own_pfx[0] if nm.startswith(own_pfx[0]) else own_pfx[1]) :]] = si
-        elif is_efam(nm):
-            require(eslot_vas[si] != epure, f'Q706fEthernetController slot {si} ({nm}) is pure in collection')
-            ebind.setdefault(nm, eslot_vas[si])
-        else:
-            require(si < 272, f'Q706fEthernetController slot {si} ({nm}) must be inherited from IOService')
-    for nm in sorted(eundef - set(ebind)):
-        tail = next((nm[len(q) :] for q in ('__ZN20IOEthernetController', '__ZNK20IOEthernetController') if nm.startswith(q)), None)
-        if tail in mine:
-            ebind[nm] = eslot_vas[mine[tail]]
+
+    def check_eth_vtable(cls: str, base: str, slot_vas: list[int], slot_divs: list[int]) -> None:
+        vt, vsec, comp = obj_vtable_relocs(eraw, esyms, f'__ZTV{len(cls)}{cls}', len(slot_vas))
+        own_pfx = (f'__ZN{len(cls)}{cls}', f'__ZNK{len(cls)}{cls}')
+        mine: dict[str, int] = {}
+        for si, nm in enumerate(comp):
+            w_val = struct.unpack_from('<Q', eraw, vsec['fileoff'] + (vt + 16 + si * 8 - vsec['va']))[0]
+            got_div = (w_val >> 32) & 0xFFFF
+            require(got_div == slot_divs[si], f'{cls} slot {si} ({nm}) PAC div {got_div:#06x} != {slot_divs[si]:#06x}')
+            if nm.startswith(own_pfx):
+                mine[nm[len(own_pfx[0] if nm.startswith(own_pfx[0]) else own_pfx[1]) :]] = si
+            elif is_efam(nm):
+                require(slot_vas[si] != epure, f'{cls} slot {si} ({nm}) is pure in collection')
+                require(ebind.setdefault(nm, slot_vas[si]) == slot_vas[si], f'{cls} slot {si} ({nm}) mismatched base entry')
+            else:
+                require(si < 272, f'{cls} slot {si} ({nm}) must be inherited from IOService')
+        for nm in sorted(eundef - set(ebind)):
+            tail = next((nm[len(q) :] for q in (f'__ZN{len(base)}{base}', f'__ZNK{len(base)}{base}') if nm.startswith(q)), None)
+            if tail in mine:
+                ebind[nm] = slot_vas[mine[tail]]
+
+    check_eth_vtable('Q706fEthernetController', 'IOEthernetController', eslot_vas, eslot_divs)
+    check_eth_vtable('PipaWifiInterface', 'IOEthernetInterface', islot_vas, islot_divs)
     eundef = {nm for nm in eundef if not (nm.endswith('.ptrauth') and nm[: -len('.ptrauth')] in ebind)}
     require(not (eundef - set(ebind)), f'Unbound IONetworkingFamily symbols: {sorted(eundef - set(ebind))}')
     objs += emit_trampolines(
@@ -718,7 +727,7 @@ extern "C" OSObject *native_legacy_default_surface_create(OSObject *root,uint32_
     )
     objs.append(eth_lo)
     record_hash(eth_src)
-    print(f'PASS: 26C5035r Q706fEthernetController (400 slots, {len(eundef)} bindings, PAC diversities verified) staged')
+    print(f'PASS: 26C5035r Q706fEthernetController (400 slots) + PipaWifiInterface (346 slots, {len(eundef)} bindings) staged')
 
     # =========================================================================
     # 5. PipaUsbHost (427-slot AppleUSBXHCI for SM8250 DWC3 + PM8150B Type-C)
@@ -1199,6 +1208,29 @@ public:
     print('PASS: TB-Q706F dual-source battery gauge (TI BQ27541 I2C15 + PM8150B SMB5/FG) staged')
 
     wireless_dir = src_dir / 'wireless'
+    ath11k_inc = next(
+        (p for p in (device_dir / 'drivers/PipaAth11kWifi/include', ROOT / 'drivers/PipaAth11kWifi/include')
+         if (p / 'pipa_ath11k_abi.h').is_file()),
+        None,
+    )
+    require(ath11k_inc is not None, f'Missing drivers/PipaAth11kWifi/include/pipa_ath11k_abi.h under {device_dir} or {ROOT}')
+
+    airport_src = wireless_dir / 'PipaAirport.cpp'
+    airport_o = fp_dir / 'PipaAirport.o'
+    cxx(
+        airport_src,
+        airport_o,
+        extra=(
+            '-DQ706F_WIFI_HAVE_ATH11K=1',
+            '-I', str(wireless_dir),
+            '-I', str(ath11k_inc),
+            '-Wno-tautological-pointer-compare',
+            '-Wno-address',
+        ),
+    )
+    objs.append(airport_o)
+    record_hash(airport_src)
+
     wifi_src = wireless_dir / 'PipaWifiPcie.cpp'
     wifi_o = fp_dir / 'PipaWifiPcie.o'
     cxx(
@@ -1206,7 +1238,9 @@ public:
         wifi_o,
         extra=(
             '-DNATIVE_LEGACY_MACOS=1',
+            '-DQ706F_WIFI_HAVE_ATH11K=1',
             '-I', str(wireless_dir),
+            '-I', str(ath11k_inc),
             '-Wno-overloaded-virtual',
             '-Wno-tautological-pointer-compare',
             '-Wno-address',
@@ -1216,7 +1250,7 @@ public:
     )
     objs.append(wifi_o)
     record_hash(wifi_src)
-    print('PASS: TB-Q706F QCA6390 PCIe0 Stage 1..4 + RPMh (with smpf2/ldoc5) + NGPUADD2 loader staged')
+    print('PASS: TB-Q706F QCA6390 PCIe0 Stage 1..5 + PipaAirport Apple80211 + NGPUADD2 loader staged')
 
     ser_syms = entry_syms('com.apple.iokit.IOSerialFamily')
     sztv_va = ser_syms['__ZTV23IORS232SerialStreamSync']
@@ -1334,6 +1368,12 @@ static_assert(sizeof(IORS232SerialStreamSync) == 0x98, "26C5035r IORS232SerialSt
         nm_out = run(['xcrun', 'nm', '-gP', adreno_archive]).splitlines()
         adreno_defined = {ln.split()[0] for ln in nm_out if len(ln.split()) > 1 and ln.split()[1] in 'TSDBC'}
 
+    ath11k_archive = ROOT / 'build/pipa-ath11k-wifi/libPipaAth11kWifi.a'
+    ath11k_defined: set[str] = set()
+    if ath11k_archive.is_file():
+        nm_out = run(['xcrun', 'nm', '-gP', ath11k_archive]).splitlines()
+        ath11k_defined = {ln.split()[0] for ln in nm_out if len(ln.split()) > 1 and ln.split()[1] in 'TSDBC'}
+
     opt_gpu_globals = {
         '_native_adreno_cache_stats': 'volatile uint64_t native_adreno_cache_stats[5];',
         '_native_adreno_coherence': 'volatile uint32_t native_adreno_coherence[8];',
@@ -1369,9 +1409,9 @@ static_assert(sizeof(IORS232SerialStreamSync) == 0x98, "26C5035r IORS232SerialSt
                     weak_defs.add(nm)
                 else:
                     strong_defs.add(nm)
-    dups = sorted((strong_defs & adreno_defined) - {'_g_kernel_kmod_info'})
-    require(not dups, f'Duplicate strong symbols between libNativeLegacyDisplay.late.a and libAdreno650.a: {dups}')
-    uncovered_c_weaks = sorted(nm for nm in (weak_defs - strong_defs - adreno_defined) if not nm.startswith('__Z'))
+    dups = sorted((strong_defs & (adreno_defined | ath11k_defined)) - {'_g_kernel_kmod_info'})
+    require(not dups, f'Duplicate strong symbols between libNativeLegacyDisplay.late.a and libAdreno650.a/libPipaAth11kWifi.a: {dups}')
+    uncovered_c_weaks = sorted(nm for nm in (weak_defs - strong_defs - adreno_defined - ath11k_defined) if not nm.startswith('__Z'))
     require(
         not uncovered_c_weaks,
         f'Uncovered extern "C" N_WEAK_DEF symbols would break arm64e XnuPrelink: {uncovered_c_weaks}',

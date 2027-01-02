@@ -13,7 +13,7 @@ ownership and VNOP_FSYNC before returning to launchd. Non-fatal on error.
 
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -10496,6 +10496,80 @@
+@@ -10496,6 +10496,110 @@
  	kfree_data(c.w, sizeof(*c.w));
  	vnode_put(src);
  }
@@ -55,9 +55,40 @@ ownership and VNOP_FSYNC before returning to launchd. Non-fatal on error.
 +	return error ? error : close_error;
 +}
 +
++/* One-time SystemConfiguration Wi-Fi en0 migration for persistent Data volumes that
++ * previously booted with plain Gigabit Ethernet Q706fEthernet (preserves known-networks). */
++static void
++native_owner_macos_wifi_netreset(proc_t p, user_addr_t scratch, vfs_context_t ctx)
++{
++	static const char kMarker[] = "/Library/Preferences/SystemConfiguration/.q706f-wifi-en0-v1";
++	vnode_t vp = NULLVP;
++	if (vnode_open(kMarker, FREAD | O_NOFOLLOW, 0, 0, &vp, ctx) == 0) {
++		vnode_close(vp, FREAD, ctx);
++		return;
++	}
++	(void)native_gpu_addon_parents(p, scratch, "/Library/Preferences/SystemConfiguration/");
++	static const char *const kStalePlists[] = {
++		"/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist",
++		"/Library/Preferences/SystemConfiguration/preferences.plist",
++		"/Library/Preferences/SystemConfiguration/com.apple.airport.preferences.plist",
++	};
++	unsigned removed = 0;
++	for (unsigned i = 0; i < sizeof(kStalePlists) / sizeof(kStalePlists[0]); ++i) {
++		int uerr = unlink1(ctx, NULLVP, CAST_USER_ADDR_T(kStalePlists[i]), UIO_SYSSPACE, 0);
++		if (uerr == 0) {
++			removed++;
++		}
++	}
++	static const uint8_t kOne = '1';
++	int merr = native_owner_macos_lite_write(kMarker, &kOne, 1u, ctx);
++	printf("[Q706F wifi-netreset] cleared %u stale SystemConfiguration plists (marker=%d)\n", removed, merr);
++}
++
 +static void
 +native_owner_macos_lite_policy(proc_t p, user_addr_t scratch)
 +{
++	vfs_context_t ctx = vfs_context_current();
++	native_owner_macos_wifi_netreset(p, scratch, ctx);
 +	unsigned lite = 0, no_wd = 0;
 +	PE_parse_boot_argn("lite", &lite, sizeof(lite));
 +	PE_parse_boot_argn("disable-watchdogd", &no_wd, sizeof(no_wd));
@@ -65,7 +96,6 @@ ownership and VNOP_FSYNC before returning to launchd. Non-fatal on error.
 +		return;
 +	}
 +	int err = native_gpu_addon_parents(p, scratch, "/private/var/db/com.apple.xpc.launchd/");
-+	vfs_context_t ctx = vfs_context_current();
 +	uint32_t written = 0, failed = 0;
 +	for (unsigned idx = 0; idx < 32; ++idx) {
 +		const char *path = NULL;
@@ -94,7 +124,7 @@ ownership and VNOP_FSYNC before returning to launchd. Non-fatal on error.
  
  static int
  native_owner_macos_data_prepare(proc_t p, user_addr_t scratch)
-@@ -10577,6 +10651,7 @@
+@@ -10577,6 +10681,7 @@
  	if (!error) native_owner_macos_boot_shims(p, scratch);
  	if (!error) native_gpu_addon_release();
  	if (!error) native_owner_macos_materialize_library_apple();

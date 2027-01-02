@@ -106,13 +106,17 @@ jobs:
           cp -f q706f-overlay/scripts/rewrite-arm64e-pac.py device/scripts/rewrite-arm64e-pac.py
           cp -f q706f-overlay/scripts/build-q706f-armcpu.py device/scripts/build-q706f-armcpu.py
           cp -f q706f-overlay/scripts/build-q706f-adreno650.py device/scripts/build-q706f-adreno650.py
+          cp -f q706f-overlay/scripts/build-q706f-ath11k.py device/scripts/build-q706f-ath11k.py
           cp -f q706f-overlay/scripts/build-q706f-display-27.py device/scripts/build-q706f-display-27.py
           cp -f q706f-overlay/scripts/build-q706f-bluetooth-userspace.py device/scripts/build-q706f-bluetooth-userspace.py
+          cp -f q706f-overlay/scripts/build-q706f-wifi-userspace.py device/scripts/build-q706f-wifi-userspace.py
           cp -f q706f-overlay/scripts/patch-xhci-single-ir.py device/scripts/patch-xhci-single-ir.py
           cp -f q706f-overlay/patches/adreno650-pipa-local.patch device/patches/adreno650-pipa-local.patch
           cp -f q706f-overlay/patches/xnu-12377/*.patch device/patches/xnu-12377/
 
           mkdir -p device/.cache/firmware/gpu device/.cache/firmware/linux-firmware device/drivers device/kits
+          rm -rf device/drivers/PipaAth11kWifi
+          cp -R q706f-overlay/drivers/PipaAth11kWifi device/drivers/PipaAth11kWifi
 
           # 1. IONetworkingFamily-188 headers for built-in en0
           git clone --depth 1 --branch IONetworkingFamily-188 \
@@ -126,6 +130,15 @@ jobs:
 
           # 3. xVanTuring/ArmSmmu4K (pipa 4K branch)
           git clone --depth 1 --branch pipa https://github.com/xVanTuring/ArmSmmu4K.git device/kits/ArmSmmu4K
+
+          # 3b. UniXNU/Ath12kWifi @ aa9a1b024ffb5ca782fda6a4f43c23e32f5383af + pinned Linux ath11k & hostap sources
+          git init -q device/drivers/Ath12kWifi
+          git -C device/drivers/Ath12kWifi fetch --depth 1 https://github.com/UniXNU/Ath12kWifi.git aa9a1b024ffb5ca782fda6a4f43c23e32f5383af
+          git -C device/drivers/Ath12kWifi checkout --detach FETCH_HEAD
+          python3 device/drivers/Ath12kWifi/tools/fetch-sources.py
+          bash device/drivers/Ath12kWifi/tools/prepare.sh
+          python3 device/drivers/PipaAth11kWifi/tools/build-pipa-ath11k.py --check --ath12k device/drivers/Ath12kWifi
+          echo "UNIXNU_ATH12K_DIR=${{ github.workspace }}/device/drivers/Ath12kWifi" >> "$GITHUB_ENV"
 
           # 4. Decode TB-Q706F proprietary GMU & signed ZAP firmware from GitHub Secrets, fetch open-source SQE (>= 0x095)
           test -n "$Q706F_A650_GMU_GZ_B64" || { echo "Missing secret Q706F_A650_GMU_GZ_B64" >&2; exit 1; }
@@ -379,6 +392,7 @@ jobs:
           cp -f "$WORK_DIR/runtime/data.dbr" "$STAGE/data.dbr" || true
           cp -f "$WORK_DIR/runtime/inputs.json" "$STAGE/logs/runtime-inputs.json" || true
           cp -f "$WORK_DIR/runtime/bluetooth-service.json" "$STAGE/logs/bluetooth-service.json" || true
+          cp -f "$WORK_DIR/runtime/wifi-service.json" "$STAGE/logs/wifi-service.json" || true
           cp -f "$WORK_DIR/payload/payload.json" "$STAGE/logs/payload.json" || true
           cp -f "$WORK_DIR/kernel/kernel.json" "$STAGE/logs/kernel.json" || true
           cp -f "$WORK_DIR/tree/build/native-metal-plugin-macos27/bundle-receipt.json" "$STAGE/logs/bundle-receipt.json" 2>/dev/null || true

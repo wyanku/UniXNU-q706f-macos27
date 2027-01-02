@@ -48,4 +48,4 @@ CONFIG_XNU_OWNER_CACHE_VOLUME_UUID="6678E466-2F88-4C56-9408-DC7361BAA0BA"
 CONFIG_XNU_OWNER_DATA_VOLUME_UUID="00000000-0000-0000-0000-000000000000"
 CONFIG_XNU_VERIFIED_ROOT_PROBE=n
 
-CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/j716f-swpac/libJ716fSwPac.a -Wl,-force_load,{tree}/build/j716f-storage-active/libJ716fStorageBringup.a"
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/j716f-swpac/libJ716fSwPac.a -Wl,-force_load,{tree}/build/j716f-storage-active/libJ716fStorageBringup.a -Wl,-force_load,{tree}/build/pipa-ath11k-wifi/libPipaAth11kWifi.a"

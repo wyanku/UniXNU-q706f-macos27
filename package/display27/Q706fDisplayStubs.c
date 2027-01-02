@@ -114,3 +114,22 @@ volatile uint32_t native_ufs_dpu_state = 0;
 int native_legacy_relbufinfo_notify_dispatch(void *d, uint32_t s, uint64_t t1, uint64_t t2) {
     (void)d; (void)s; (void)t1; (void)t2; return 0;
 }
+
+// Strong compatibility stubs for optional AWDL/ROC/vdev hooks referenced by
+// UniXNU/Ath12kWifi src/nw_mainline.c when linked with PipaAth11kWifi (QCA6390 STA mode).
+void nw_awdl_bridge_init(void) {}
+void nw_awdl_bridge_shutdown(void) {}
+void nw_awdl_bridge_radio_off(void) {}
+void nw_awdl_bridge_drain_scan_events(void) {}
+void nw_awdl_bridge_step(void) {}
+void nw_awdl_bridge_quiesce_p2p_device(int reason) { (void)reason; }
+void nw_awdl_bridge_preempt_roc(int reason) { (void)reason; }
+int nw_awdl_bridge_pending(void) { return 0; }
+unsigned nw_awdl_bridge_next_wait_ms(unsigned best) { return best; }
+void nw_awdl_rx_hook_unbind(void) {}
+void nw_roc_init(void) {}
+unsigned nw_roc_next_wait_ms(unsigned best) { return best; }
+void nw_roc_preempt(int reason) { (void)reason; }
+void nw_roc_tick(void) {}
+void nw_vdev_set_primary_state(int state) { (void)state; }
+void nw_vdev_table_init(void) {}
