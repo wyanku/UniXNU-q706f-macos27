@@ -10,6 +10,8 @@ on:
         type: choice
         options:
           - macos-26
+          - xcode-27
+          - macos-26-intel
           - macos-15
           - macos-15-intel
       enable_swpac_tier1:
@@ -37,7 +39,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: q706f-macos27-${{ github.ref }}
+  group: q706f-macos27-${{ github.ref }}-${{ inputs.runner || 'macos-26' }}
   cancel-in-progress: false
 
 jobs:
@@ -220,8 +222,10 @@ jobs:
           xcode=""
           if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
             xcode="/Applications/Xcode_26.6.app/Contents/Developer"
+          elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+            xcode="/Applications/Xcode.app/Contents/Developer"
           else
-            latest="$(ls -d /Applications/Xcode_26.*.app /Applications/Xcode_*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1 || true)"
+            latest="$(ls -d /Applications/Xcode_26.*.app /Applications/Xcode_*.app 2>/dev/null | grep -v -i 'beta\|Release_Candidate' | sort -V | tail -n 1 || true)"
             if [ -n "$latest" ] && [ -d "$latest/Contents/Developer" ]; then
               xcode="$latest/Contents/Developer"
             fi
