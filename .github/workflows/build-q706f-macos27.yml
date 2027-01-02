@@ -107,6 +107,7 @@ jobs:
           cp -f q706f-overlay/scripts/build-q706f-armcpu.py device/scripts/build-q706f-armcpu.py
           cp -f q706f-overlay/scripts/build-q706f-adreno650.py device/scripts/build-q706f-adreno650.py
           cp -f q706f-overlay/scripts/build-q706f-display-27.py device/scripts/build-q706f-display-27.py
+          cp -f q706f-overlay/scripts/build-q706f-bluetooth-userspace.py device/scripts/build-q706f-bluetooth-userspace.py
           cp -f q706f-overlay/scripts/patch-xhci-single-ir.py device/scripts/patch-xhci-single-ir.py
           cp -f q706f-overlay/patches/adreno650-pipa-local.patch device/patches/adreno650-pipa-local.patch
           cp -f q706f-overlay/patches/xnu-12377/*.patch device/patches/xnu-12377/
@@ -377,6 +378,7 @@ jobs:
           cp -f "$WORK_DIR/kernel/kernel.macho" "$STAGE/kernel.macho"
           cp -f "$WORK_DIR/runtime/data.dbr" "$STAGE/data.dbr" || true
           cp -f "$WORK_DIR/runtime/inputs.json" "$STAGE/logs/runtime-inputs.json" || true
+          cp -f "$WORK_DIR/runtime/bluetooth-service.json" "$STAGE/logs/bluetooth-service.json" || true
           cp -f "$WORK_DIR/payload/payload.json" "$STAGE/logs/payload.json" || true
           cp -f "$WORK_DIR/kernel/kernel.json" "$STAGE/logs/kernel.json" || true
           cp -f "$WORK_DIR/tree/build/native-metal-plugin-macos27/bundle-receipt.json" "$STAGE/logs/bundle-receipt.json" 2>/dev/null || true

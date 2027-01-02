@@ -99,7 +99,7 @@ class Q706fMacHidInput : public IOHIDDevice {
 
     uint32_t lastSeq = 0;
     bool wasDown = false;
-    bool invertPointerY = true;  // macOS 27.3 AppleUserHIDEventDriver maps Abs Mouse Y=0 to bottom
+    bool invertPointerY = false; // GT6975P native landscape raw_y=0..1599 matches macOS 27.3 Abs Mouse Y=0..32767 top-down
     uint16_t lastX = 0;
     uint16_t lastY = 0;
 
@@ -477,7 +477,7 @@ public:
             IOLog("Q706fHid: native multi-touch digitizer active\n");
             return true;
         }
-        unsigned flipY = 1;
+        unsigned flipY = 0;
         if (!PE_parse_boot_argn("q706f-touch-flipy", &flipY, sizeof(flipY))) {
             (void)PE_parse_boot_argn("pipa-touch-flipy", &flipY, sizeof(flipY));
         }

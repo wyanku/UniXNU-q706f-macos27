@@ -48,6 +48,7 @@ include = [
   "AdrenoFirmware",
   "ArmSmmu4K",
   "QcomGeniSpi",
+  "QcaBluetooth",
   "AirNir",
   "XnuPrelink",
   "DarwinBoot",
@@ -232,6 +233,8 @@ skip_setup = true
 # Sized for 81.83 GiB 'macos' dual-boot partition: OS (~10.9 GiB) + SystemOS (~2.4 GiB) + 60 GiB Data + 1 GiB log = ~74.5 GiB
 data_gib = 60
 boot_shims = true
+bluetooth_tool = "scripts/build-q706f-bluetooth-userspace.py"
+bluetooth_target = "macos27"
 
 [adt.chosen.u32]
 kernel-ctrr-to-be-enabled = 0

@@ -956,6 +956,7 @@ static inline int usbh_init_qmp_usb3(const struct usbh_io *io, enum usbh_orienta
 
 // xHCI 1.2 §5.4.8 PORTSC RW1C change bits (CSC..CEC, bits 23:17) and safe-write helpers.
 // Mask 0x80ff0012u clears WPR(31), RW1C(23:17), LWS(16), PR(4), and PED(1, RW1CS - writing 1 disables port!).
+#define USBH_XHCI_PORTSC_PR_BIT         (1u << 4)
 #define USBH_XHCI_PORTSC_W1C_MASK       0x00fe0000u
 #define USBH_XHCI_PORTSC_CEC_PLC_MASK   0x00c00000u
 #define USBH_XHCI_PORTSC_CSC_BIT        (1u << 17)
@@ -966,11 +967,19 @@ static inline uint32_t usbh_xhci_portsc_clear_w1c(uint32_t portsc, uint32_t w1c_
     return (portsc & USBH_XHCI_PORTSC_PRESERVE_MASK) | (w1c_bits & USBH_XHCI_PORTSC_W1C_MASK);
 }
 
+static inline uint32_t usbh_xhci_portsc_usb2_reset(uint32_t portsc) {
+    return (portsc & USBH_XHCI_PORTSC_PRESERVE_MASK) | USBH_XHCI_PORTSC_PR_BIT | USBH_XHCI_PORTSC_PP;
+}
+
+static inline uint32_t usbh_xhci_portsc_ensure_pp_clear_w1c(uint32_t portsc) {
+    return (portsc & USBH_XHCI_PORTSC_PRESERVE_MASK) | USBH_XHCI_PORTSC_PP | (portsc & USBH_XHCI_PORTSC_W1C_MASK);
+}
+
 static inline uint32_t usbh_xhci_portsc_warm_reset(uint32_t portsc) {
     return (portsc & USBH_XHCI_PORTSC_PRESERVE_MASK) | USBH_XHCI_PORTSC_WPR_BIT;
 }
 
-// xHCI 1.2 §4.15.1.2: USB3 SuperSpeed U3 (PLS=3) -> U0 (PLS=0) resume value:
+// xHCI 1.2 §4.15.1.2: USB2/USB3 U3 (PLS=3) -> U0 (PLS=0) resume value:
 // Clear WPR(31), RW1C(23:17), LWS(16), PLS(8:5), PR(4), PED(1), then set LWS=1 (bit 16) with PLS=0 (U0).
 static inline uint32_t usbh_xhci_portsc_usb3_u3_resume(uint32_t portsc) {
     return (portsc & ~0x80ff01f2u) | (1u << 16);

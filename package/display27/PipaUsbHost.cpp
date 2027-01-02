@@ -1196,6 +1196,10 @@ public:
         return AppleUSBXHCI::registerPowerDriver(controllingDriver, powerStates, numberOfStates);
     }
     UInt32 defaultPowerState() const override { return 3u; }
+    void clampPowerStateOn() {
+        (void)changePowerStateTo(3ul);
+        (void)changePowerStateToPriv(3ul);
+    }
     IODMACommand *getDMACommand(UInt32 options = 0, UInt32 alignment = 0) override {
         IODMACommand *cmd = AppleUSBXHCI::getDMACommand(options, alignment);
         if (cmd) {
@@ -1204,10 +1208,12 @@ public:
         return cmd;
     }
     unsigned long maxCapabilityForDomainState(IOPMPowerFlags domainState) override {
-        return AppleUSBXHCI::maxCapabilityForDomainState(domainState);
+        if (__atomic_load_n(&gUsbShuttingDown, __ATOMIC_ACQUIRE)) return 0ul;
+        return domainState ? 3ul : AppleUSBXHCI::maxCapabilityForDomainState(domainState);
     }
     unsigned long initialPowerStateForDomainState(IOPMPowerFlags domainState) override {
-        return AppleUSBXHCI::initialPowerStateForDomainState(domainState);
+        if (__atomic_load_n(&gUsbShuttingDown, __ATOMIC_ACQUIRE)) return 0ul;
+        return domainState ? 3ul : AppleUSBXHCI::initialPowerStateForDomainState(domainState);
     }
     void systemWillShutdown(IOOptionBits specifier) override {
         IOLog("PipaUsbHost: PipaUsbXhci::systemWillShutdown(0x%x) fast-quiesce\n", static_cast<unsigned>(specifier));
@@ -1215,12 +1221,20 @@ public:
         IOService::systemWillShutdown(specifier);
     }
     IOReturn setPowerState(unsigned long powerStateOrdinal, IOService *whatDevice) override {
-        if (powerStateOrdinal == 0ul) {
-            if (__atomic_load_n(&gUsbShuttingDown, __ATOMIC_ACQUIRE)) {
+        if (__atomic_load_n(&gUsbShuttingDown, __ATOMIC_ACQUIRE)) {
+            if (powerStateOrdinal == 0ul) {
                 pipaUsbQuiesceForShutdown();
+                IOLog("PipaUsbHost: PipaUsbXhci::setPowerState(0) fast-ack (shutdown=1)\n");
+                return kIOPMAckImplied;
             }
-            IOLog("PipaUsbHost: PipaUsbXhci::setPowerState(0) fast-ack (shutdown=%u)\n",
-                  __atomic_load_n(&gUsbShuttingDown, __ATOMIC_RELAXED));
+            return AppleUSBXHCI::setPowerState(powerStateOrdinal, whatDevice);
+        }
+        // SM8250 lacks an Apple IOPort / ACPI plug-wake controller to wake AppleUSBXHCI once idle-suspended
+        // when the Type-C hub is unplugged (e.g., while swapping between a charger and an OTG hub). Keep xHCI
+        // clamped at power state 3 (kPowerStateOn) throughout normal runtime.
+        if (powerStateOrdinal < 3ul) {
+            IOLog("PipaUsbHost: blocking runtime xHCI PM drop to %lu (clamped to 3)\n", powerStateOrdinal);
+            clampPowerStateOn();
             return kIOPMAckImplied;
         }
         return AppleUSBXHCI::setPowerState(powerStateOrdinal, whatDevice);
@@ -1380,6 +1394,7 @@ bool publishXhciHostNub() {
                         xhci->detach(nub);
                         ok = false;
                     } else {
+                        xhci->clampPowerStateOn();
                         xhci->retain();
                         gHostXhci = xhci;
                         IOLog("PipaUsbHost: PipaUsbXhci started on usb-host0 (pm=%lu svc=%d pwr=%d)\n",
@@ -1756,7 +1771,7 @@ void usbHostThread(void *, wait_result_t) {
                 tc.otg_cfg = otgCfg;
                 tc.mode_cfg = modeCfg;
                 gCtx.result.snap.typec = tc;
-                if (!tc.attached && otgActive != 1) {
+                if (!tc.attached || tc.role != USBH_ROLE_HOST) {
                     gCtx.lastQmpOrient = -1;
                 }
                 if (gCtx.enableSs && tc.attached && tc.role == USBH_ROLE_HOST &&
@@ -1795,6 +1810,64 @@ void usbHostThread(void *, wait_result_t) {
                 }
                 int hwOtgOn = usbh_otg_vbus_hw_on(otg, otgCfg);
                 if (needOtg != hwOtgOn || needOtg != otgActive) {
+                    if (needOtg == 1) {
+                        // Re-arm QSCRATCH + QUSB2 HS PHY + DWC3 Host global regs (non-resetting so live xHCI rings stay intact)
+                        // and clear stale PORTSC[0]/PORTSC[1] RW1C bits + assert PP=1 before driving 5V OTG VBUS after a charger session.
+                        if (gCtx.wins[USBH_WIN_QSCRATCH].va) {
+                            (void)usbh_rmw(&io, USBH_WIN_QSCRATCH, USBH_QSCRATCH_SS_PHY_CTRL, USBH_QSCRATCH_LANE0_PWR_PRESENT, 0u);
+                            (void)usbh_rmw(&io, USBH_WIN_QSCRATCH, USBH_QSCRATCH_HS_PHY_CTRL,
+                                           USBH_QSCRATCH_UTMI_OTG_VBUS_VLD | USBH_QSCRATCH_SW_SESSVLD_SEL, 0u);
+                        }
+                        if (gCtx.wins[USBH_WIN_HSPHY].va) {
+                            (void)usbh_rmw(&io, USBH_WIN_HSPHY, USBH_HS_UTMI_CTRL5,
+                                           USBH_HS_UTMI_CTRL5_SLEEP | USBH_HS_UTMI_CTRL5_POR, 0u);
+                            (void)usbh_rmw(&io, USBH_WIN_HSPHY, USBH_HS_UTMI_CTRL0,
+                                           USBH_HS_UTMI_CTRL0_SLEEPM, USBH_HS_UTMI_CTRL0_SLEEPM);
+                            (void)usbh_rmw(&io, USBH_WIN_HSPHY, USBH_HS_CTRL_COMMON0, USBH_HS_CTRL_COMMON0_SIDDQ, 0u);
+                            (void)usbh_rmw(&io, USBH_WIN_HSPHY, USBH_HS_CTRL2, USBH_HS_CTRL2_SUSPEND_N_SEL, 0u);
+                        }
+                        if (gCtx.wins[USBH_WIN_DWC3_GLOBALS].va) {
+                            uint32_t gctlCur = 0, phy2Cur = 0;
+                            if (cbRead32(&gCtx, USBH_WIN_DWC3_GLOBALS, USBH_DWC3_GCTL, &gctlCur) == 0) {
+                                uint32_t gctlWant = usbh_dwc3_gctl_set_host(gctlCur) & ~USBH_DWC3_GCTL_CORESOFTRESET;
+                                if (gctlWant != gctlCur) {
+                                    (void)cbWrite32(&gCtx, USBH_WIN_DWC3_GLOBALS, USBH_DWC3_GCTL, gctlWant);
+                                }
+                            }
+                            if (cbRead32(&gCtx, USBH_WIN_DWC3_GLOBALS, USBH_DWC3_GUSB2PHYCFG0, &phy2Cur) == 0) {
+                                uint32_t phy2Want = usbh_dwc3_gusb2phycfg_host(gCtx.result.dwc3_pre.gusb2phycfg0, phy2Cur) &
+                                                    ~USBH_DWC3_GUSB2PHYCFG_PHYSOFTRST;
+                                if (phy2Want != phy2Cur) {
+                                    (void)cbWrite32(&gCtx, USBH_WIN_DWC3_GLOBALS, USBH_DWC3_GUSB2PHYCFG0, phy2Want);
+                                }
+                            }
+                            (void)usbh_rmw(&io, USBH_WIN_DWC3_GLOBALS, USBH_DWC3_GUSB3PIPECTL0,
+                                           USBH_DWC3_GUSB3PIPECTL_SUSPHY | USBH_DWC3_GUSB3PIPECTL_PHYSOFTRST, 0u);
+                        }
+#ifdef PIPA_USB_HAVE_APPLE_XHCI_ABI
+                        if (gHostXhci && gHostXhci->getPowerState() < 3u) {
+                            gHostXhci->clampPowerStateOn();
+                        }
+#endif
+                        if (gCtx.result.stage_done >= 4u && gCtx.wins[USBH_WIN_XHCI].va &&
+                            gCtx.result.xhci_caps.cap_length >= 0x20u) {
+                            uint32_t op = gCtx.result.xhci_caps.cap_length;
+                            uint32_t p0Off = op + USBH_XHCI_OP_PORTSC_BASE;
+                            uint32_t p0Val = 0;
+                            if (cbRead32(&gCtx, USBH_WIN_XHCI, p0Off, &p0Val) == 0 &&
+                                ((p0Val & USBH_XHCI_PORTSC_W1C_MASK) != 0u || !(p0Val & USBH_XHCI_PORTSC_PP))) {
+                                (void)cbWrite32(&gCtx, USBH_WIN_XHCI, p0Off, usbh_xhci_portsc_ensure_pp_clear_w1c(p0Val));
+                            }
+                            if (gCtx.result.xhci_caps.max_ports > 1u) {
+                                uint32_t p1PreOff = op + USBH_XHCI_OP_PORTSC_BASE + USBH_XHCI_OP_PORTSC_STRIDE;
+                                uint32_t p1Val = 0;
+                                if (cbRead32(&gCtx, USBH_WIN_XHCI, p1PreOff, &p1Val) == 0 &&
+                                    ((p1Val & USBH_XHCI_PORTSC_W1C_MASK) != 0u || !(p1Val & USBH_XHCI_PORTSC_PP))) {
+                                    (void)cbWrite32(&gCtx, USBH_WIN_XHCI, p1PreOff, usbh_xhci_portsc_ensure_pp_clear_w1c(p1Val));
+                                }
+                            }
+                        }
+                    }
                     int vrc = usbh_set_otg_vbus(&io, needOtg);
                     uint8_t rbOtg = otg, rbCfg = otgCfg;
                     (void)cbSpmiRead8(&gCtx, USBH_SPMI_PPID_SMB_DCDC, USBH_SMB_DCDC_CMD_OTG, &rbOtg);
@@ -1834,6 +1907,60 @@ void usbHostThread(void *, wait_result_t) {
             }
         }
         uint32_t devs = (gCtx.result.stage_done >= 5u) ? countEnumeratedUsbDevices() : 0u;
+        // USB 2.0 Root Port (PORTSC[0]) recovery after charger -> OTG hub switch:
+        // 1) Clear stale RW1C bits when unplugged so xHCI emits a fresh PSC event on next HS/FS/LS attach.
+        // 2) Resume PLS=3 (U3 suspend) -> U0 if port was left suspended across unplug/replug.
+        // 3) Issue a single USB 2.0 Port Reset (PR=1) if OTG VBUS is active and CCS=1 stays stuck with PED=0, devs=0 for >=3s.
+        static unsigned p0StaleUnplugged = 0, p0StuckAttached = 0;
+        static bool p0ResetIssued = false, p0U3ResumeIssued = false;
+        if (gCtx.result.stage_done >= 5u && gCtx.wins[USBH_WIN_XHCI].va && gCtx.result.xhci_caps.cap_length >= 0x20u) {
+            uint32_t p0Off = gCtx.result.xhci_caps.cap_length + USBH_XHCI_OP_PORTSC_BASE;
+            bool p0Ccs = (portsc0 & USBH_XHCI_PORTSC_CCS) != 0u;
+            bool p0Ped = (portsc0 & USBH_XHCI_PORTSC_PED) != 0u;
+            unsigned p0Pls = (portsc0 >> USBH_XHCI_PORTSC_PLS_SHIFT) & USBH_XHCI_PORTSC_PLS_MASK;
+            uint32_t p0W1c = portsc0 & USBH_XHCI_PORTSC_W1C_MASK;
+            if (!p0Ccs) {
+                p0StuckAttached = 0;
+                p0ResetIssued = false;
+                p0U3ResumeIssued = false;
+                if (p0W1c != 0u) {
+                    if (++p0StaleUnplugged >= 2u) {
+                        (void)cbWrite32(&gCtx, USBH_WIN_XHCI, p0Off, usbh_xhci_portsc_clear_w1c(portsc0, p0W1c));
+                        (void)cbRead32(&gCtx, USBH_WIN_XHCI, p0Off, &portsc0);
+                        p0StaleUnplugged = 0;
+                    }
+                } else {
+                    p0StaleUnplugged = 0;
+                }
+            } else {
+                p0StaleUnplugged = 0;
+                if (otgActive == 1 && p0Ped && p0Pls == 3u && !p0U3ResumeIssued) {
+                    uint32_t before = portsc0;
+                    (void)cbWrite32(&gCtx, USBH_WIN_XHCI, p0Off, usbh_xhci_portsc_usb3_u3_resume(portsc0));
+                    (void)cbRead32(&gCtx, USBH_WIN_XHCI, p0Off, &portsc0);
+                    p0U3ResumeIssued = true;
+                    IOLog("PipaUsbHost: p0 USB2 U3 suspend (%08x) -> resumed to U0 (%08x)\n", before, portsc0);
+                } else if (p0Pls == 0u) {
+                    p0U3ResumeIssued = false;
+                }
+                if (otgActive == 1 && !p0Ped && devs == 0u && !p0ResetIssued) {
+                    if (++p0StuckAttached >= 6u) {
+                        uint32_t before = portsc0;
+                        if (p0W1c != 0u) {
+                            (void)cbWrite32(&gCtx, USBH_WIN_XHCI, p0Off, usbh_xhci_portsc_clear_w1c(portsc0, p0W1c));
+                            IODelay(1000u);
+                            (void)cbRead32(&gCtx, USBH_WIN_XHCI, p0Off, &portsc0);
+                        }
+                        (void)cbWrite32(&gCtx, USBH_WIN_XHCI, p0Off, usbh_xhci_portsc_usb2_reset(portsc0));
+                        p0ResetIssued = true;
+                        p0StuckAttached = 0;
+                        IOLog("PipaUsbHost: p0 USB2 stuck unenumerated (%08x, dev=0) -> issued Port Reset\n", before);
+                    }
+                } else if (p0Ped || devs > 0u) {
+                    p0StuckAttached = 0;
+                }
+            }
+        }
         // xHCI 1.2 §4.19.2: If any RW1C change bit (e.g. CEC/PLC) stays latched at 1 on PORTSC[1],
         // the controller suppresses ALL subsequent Port Status Change Events for Port 2 (USB 3.0),
         // leaving AppleUSB30XHCIPort unaware of attached SuperSpeed devices.

@@ -291,8 +291,10 @@ void publishContacts(const Session &s, unsigned count, const int *ids, const int
     int hids[Q706F_TB_MAX_FINGERS], hxs[Q706F_TB_MAX_FINGERS], hys[Q706F_TB_MAX_FINGERS];
     if (count > Q706F_TB_MAX_FINGERS) count = Q706F_TB_MAX_FINGERS;
     for (unsigned i = 0; i < count; ++i) {
-        int32_t nx = 0, ny = 0, nmx = Q706F_TB_PANEL_W, nmy = Q706F_TB_PANEL_H;
-        q706f_tb_normalize_point(xs[i], ys[i], Q706F_TB_PANEL_W, Q706F_TB_PANEL_H, s.rotDeg, &nx, &ny, &nmx, &nmy);
+        const int32_t maxRawX = static_cast<int32_t>(Q706F_TB_PANEL_W - 1u);
+        const int32_t maxRawY = static_cast<int32_t>(Q706F_TB_PANEL_H - 1u);
+        int32_t nx = 0, ny = 0, nmx = maxRawX, nmy = maxRawY;
+        q706f_tb_normalize_point(xs[i], ys[i], maxRawX, maxRawY, s.rotDeg, &nx, &ny, &nmx, &nmy);
         hids[i] = ids[i];
         hxs[i] = static_cast<int>((static_cast<uint64_t>(nx) * Q706F_TB_HID_W) / static_cast<uint64_t>(nmx));
         hys[i] = static_cast<int>((static_cast<uint64_t>(ny) * Q706F_TB_HID_H) / static_cast<uint64_t>(nmy));

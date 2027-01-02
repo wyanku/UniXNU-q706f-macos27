@@ -536,7 +536,6 @@ def patch_r41_entry_arm64e(device_dir: Path) -> None:
             '          "com.apple.symptomsd",\n'
             '          "com.apple.backupd",\n'
             '          "com.apple.backupd-helper",\n'
-            '          "com.apple.airportd",\n'
             '          "com.apple.biomed",\n'
             '          "com.apple.mobileassetd",\n'
             '          "com.apple.apsd",\n'
